@@ -1,0 +1,5 @@
+[project]
+name = "voice42-api"
+version = "1.47.0"
+description = "Backend API for Voice42 voice AI platform"
+requires-python = ">=3.13,<3.14"

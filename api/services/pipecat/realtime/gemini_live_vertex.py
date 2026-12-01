@@ -1,0 +1,44 @@
+"""Voice42 subclass of pipecat's Gemini Live Vertex AI LLM service.
+
+Diamond inheritance: combines the Voice42 engine-integration overrides from
+:class:`Voice42GeminiLiveLLMService` with the Vertex-specific tweaks from
+upstream's :class:`GeminiLiveVertexLLMService` (no history config,
+``NON_BLOCKING`` tools disabled, service-account credentials).
+
+MRO::
+
+    Voice42GeminiLiveVertexLLMService
+      -> Voice42GeminiLiveLLMService
+      -> RealtimeConversationMixin
+      -> GeminiLiveVertexLLMService
+      -> GeminiLiveLLMService
+      -> LLMService
+      -> ...
+"""
+
+from api.services.pipecat.realtime.gemini_live import Voice42GeminiLiveLLMService
+from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
+from pipecat.services.google.gemini_live.vertex.llm import (
+    GeminiLiveVertexLLMService,
+)
+
+
+class Voice42GeminiLiveVertexLLMService(
+    Voice42GeminiLiveLLMService,
+    GeminiLiveVertexLLMService,
+):
+    """Vertex AI variant of Gemini Live with Voice42 integration quirks."""
+
+    pass
+
+
+# Guard against MRO regressions: a future refactor that flips inheritance
+# order or breaks the diamond would silently bypass the Voice42 overrides.
+_mro = Voice42GeminiLiveVertexLLMService.__mro__
+assert _mro[1] is Voice42GeminiLiveLLMService, (
+    f"Expected Voice42GeminiLiveLLMService at MRO[1], got {_mro[1]}"
+)
+assert _mro.index(GeminiLiveVertexLLMService) < _mro.index(GeminiLiveLLMService), (
+    "Vertex overrides must precede the base Gemini implementation"
+)
+del _mro
