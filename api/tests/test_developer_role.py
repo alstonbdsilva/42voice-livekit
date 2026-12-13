@@ -265,6 +265,89 @@ async def test_cli_change_is_audited_as_cli(db_session, async_session):
     assert row.action == "developer.developer.grant"
 
 
+class _Args:
+    command = "set-password"
+
+    def __init__(self, email):
+        self.email = email
+
+
+def _answers(monkeypatch, *answers):
+    from api.scripts import developer_role
+
+    it = iter(answers)
+    monkeypatch.setattr(developer_role.getpass, "getpass", lambda prompt="": next(it))
+    return developer_role
+
+
+async def _oauth_developer(db, session):
+    user = await make_user(db, session, developer=True)
+    user.email = f"{uuid.uuid4().hex}@x.com"
+    user.password_hash = None
+    await session.flush()
+    return user
+
+
+async def test_cli_set_password_sets_hash_audits_and_revokes(
+    db_session, async_session, monkeypatch, no_side_effects
+):
+    import api.services.auth.user_sessions as sessions
+    from api.utils.auth import verify_password
+
+    revoke = AsyncMock()
+    monkeypatch.setattr(sessions, "revoke_everything", revoke)
+    user = await _oauth_developer(db_session, async_session)
+    verified_at = user.email_verified_at
+    cli = _answers(monkeypatch, "Correct#Horse1", "Correct#Horse1")
+
+    assert await cli._main(_Args(user.email.upper())) == 0
+
+    await async_session.refresh(user)
+    assert user.password_hash and verify_password("Correct#Horse1", user.password_hash)
+    assert user.email_verified_at == verified_at
+    revoke.assert_awaited_once_with(user.id)
+    (row,) = await audit_rows(async_session, target_id=user.id)
+    assert row.action == "user.password_set_cli"
+    assert row.actor_role == "cli" and row.actor_user_id == user.id
+    assert row.before is None and row.after == {"reset": True}
+    dump = repr((row.before, row.after, row.reason)).lower()
+    assert "correct" not in dump and "hash" not in dump and "$2" not in dump
+
+
+async def test_cli_set_password_mismatch_changes_nothing(
+    db_session, async_session, monkeypatch, no_side_effects
+):
+    user = await _oauth_developer(db_session, async_session)
+    cli = _answers(monkeypatch, "Correct#Horse1", "Different#Horse2")
+
+    assert await cli._main(_Args(user.email)) == 1
+
+    await async_session.refresh(user)
+    assert user.password_hash is None
+    assert await audit_rows(async_session, target_id=user.id) == []
+
+
+async def test_cli_set_password_rejects_short_password(
+    db_session, async_session, monkeypatch, no_side_effects
+):
+    user = await _oauth_developer(db_session, async_session)
+    cli = _answers(monkeypatch, "short", "short")
+
+    assert await cli._main(_Args(user.email)) == 1
+
+    await async_session.refresh(user)
+    assert user.password_hash is None
+    assert await audit_rows(async_session, target_id=user.id) == []
+
+
+async def test_cli_set_password_unknown_email_exits_nonzero(
+    db_session, monkeypatch, no_side_effects
+):
+    cli = _answers(monkeypatch)  # prompting would raise StopIteration
+
+    assert await cli._main(_Args(f"{uuid.uuid4().hex}@nowhere.test")) != 0
+
+
 async def test_set_maintenance_config_is_audited_and_developer_only(db_session, async_session):
     dev = await make_user(db_session, async_session, developer=True)
     superadmin = await make_user(db_session, async_session, superuser=True)
