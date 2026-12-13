@@ -80,7 +80,9 @@ function BillingContent() {
                 </Button>
             </div>
 
-            {orderId && (
+            {/* Wait for auth: returning from checkout is a full page load, and polling
+                before the API client has the token fails with 401. */}
+            {orderId && !authLoading && user && (
                 <OrderReturn
                     key={orderId}
                     orderId={orderId}
