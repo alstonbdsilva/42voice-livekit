@@ -230,8 +230,10 @@ async def _link_identity(user, provider: str, subject: str, email: str | None):
         return user
     identity = await db_client.get_user_identity(provider, subject)
     owner = await db_client.get_user_by_id(identity.user_id) if identity else None
-    if owner is None or owner.is_superuser:
+    if owner is None:
         raise OAuthError("oauth_failed")
+    if getattr(owner, "is_developer", False):
+        raise OAuthError("developer_password_only")
     await ensure_account_active(owner)
     return owner
 
@@ -244,7 +246,7 @@ async def _resolve_user(
 ):
     """Return (user, organization_id or None, is_new_user).
 
-    Superusers never sign in this way (password only). ensure_account_active
+    Developers never sign in this way (password only); super-admins may. ensure_account_active
     raises 403 for disabled accounts, which the callback maps to
     account_disabled.
     """
@@ -253,8 +255,10 @@ async def _resolve_user(
     identity = await db_client.get_user_identity(provider, subject)
     if identity is not None:
         user = await db_client.get_user_by_id(identity.user_id)
-        if user is None or user.is_superuser:
+        if user is None:
             raise OAuthError("oauth_failed")
+        if getattr(user, "is_developer", False):
+            raise OAuthError("developer_password_only")
         await ensure_account_active(user)
         return user, None, False
 
@@ -266,8 +270,8 @@ async def _resolve_user(
 
     user = await db_client.get_user_by_email(email)
     if user is not None:
-        if user.is_superuser:
-            raise OAuthError("oauth_failed")
+        if getattr(user, "is_developer", False):
+            raise OAuthError("developer_password_only")
         # Nobody proved this account's email (e.g. an old unverified local
         # signup): it may be a squatter's, so don't hand it to this login.
         if getattr(user, "email_verified_at", None) is None:

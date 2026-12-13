@@ -23,6 +23,7 @@ const OAUTH_ERRORS: Record<string, string> = {
   oauth_failed: "Sign-in with that provider failed. Please try again.",
   oauth_state_mismatch: "Your sign-in session expired or was interrupted. Please try again.",
   email_unverified_at_provider: "Your email address is not verified with that provider. Verify it there and try again.",
+  developer_password_only: "Developer accounts must sign in with email and password.",
   account_disabled: "Your account has been disabled. Please contact your administrator.",
   account_unverified: "Sign in with an email code first to confirm this address, then link Google/Microsoft.",
   signup_disabled: "New sign-ups are currently closed. Sign in with an existing account.",

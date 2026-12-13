@@ -716,14 +716,68 @@ def test_unverified_local_account_is_not_linked(oauth_env, monkeypatch):
     oauth_env.db.create_user_identity.assert_not_awaited()
 
 
-def test_superuser_is_not_linked_by_email(oauth_env, monkeypatch):
-    oauth_env.db.get_user_by_email.return_value = _user(is_superuser=True)
+def test_superadmin_links_by_verified_email(oauth_env, monkeypatch):
+    oauth_env.db.get_user_by_email.return_value = _user(
+        id=3, is_superuser=True, role="super_admin"
+    )
+    _claims(monkeypatch, {"sub": "g-6", "email": "a@example.com", "email_verified": True})
+    started = _oauth_start(oauth_env)
+
+    location, query = _oauth_callback(oauth_env, started)
+
+    assert location.path == "/auth/oauth/complete"
+    assert "error" not in query
+    oauth_env.db.create_user_identity.assert_awaited_once_with(
+        user_id=3, provider="google", provider_subject="g-6", email="a@example.com"
+    )
+
+
+def test_superadmin_with_linked_identity_signs_in(oauth_env, monkeypatch):
+    oauth_env.db.get_user_identity.return_value = SimpleNamespace(user_id=3)
+    oauth_env.db.get_user_by_id.return_value = _user(id=3, is_superuser=True)
+    _claims(monkeypatch, {"sub": "g-6", "email": None})
+    started = _oauth_start(oauth_env)
+
+    location, query = _oauth_callback(oauth_env, started)
+
+    assert location.path == "/auth/oauth/complete"
+    assert "error" not in query
+
+
+def test_developer_is_not_linked_by_email(oauth_env, monkeypatch):
+    oauth_env.db.get_user_by_email.return_value = _user(
+        is_superuser=True, is_developer=True
+    )
     _claims(monkeypatch, {"sub": "g-6", "email": "a@example.com", "email_verified": True})
     started = _oauth_start(oauth_env)
 
     _, query = _oauth_callback(oauth_env, started)
 
-    assert query["error"] == ["oauth_failed"]
+    assert query["error"] == ["developer_password_only"]
+    oauth_env.db.create_user_identity.assert_not_awaited()
+
+
+def test_developer_with_linked_identity_is_refused(oauth_env, monkeypatch):
+    oauth_env.db.get_user_identity.return_value = SimpleNamespace(user_id=3)
+    oauth_env.db.get_user_by_id.return_value = _user(
+        id=3, is_superuser=True, is_developer=True
+    )
+    _claims(monkeypatch, {"sub": "g-6", "email": None})
+    started = _oauth_start(oauth_env)
+
+    _, query = _oauth_callback(oauth_env, started)
+
+    assert query["error"] == ["developer_password_only"]
+
+
+def test_superadmin_unverified_email_is_refused(oauth_env, monkeypatch):
+    oauth_env.db.get_user_by_email.return_value = _user(is_superuser=True)
+    _claims(monkeypatch, {"sub": "g-6", "email": "a@example.com", "email_verified": False})
+    started = _oauth_start(oauth_env)
+
+    _, query = _oauth_callback(oauth_env, started)
+
+    assert query["error"] == ["email_unverified_at_provider"]
     oauth_env.db.create_user_identity.assert_not_awaited()
 
 
