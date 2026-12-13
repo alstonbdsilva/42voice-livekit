@@ -19,7 +19,9 @@ from api.schemas.knowledge_base import (
 )
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.posthog_client import capture_event
+from api.services.storage_keys import require_key_under_prefix
 from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
@@ -31,6 +33,7 @@ router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
     "/upload-url",
     response_model=DocumentUploadResponseSchema,
     summary="Get presigned URL for document upload",
+    dependencies=[Depends(require_billing_write)],
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
@@ -92,6 +95,7 @@ async def get_upload_url(
     "/process-document",
     response_model=DocumentResponseSchema,
     summary="Trigger document processing",
+    dependencies=[Depends(require_billing_write)],
 )
 async def process_document(
     request: ProcessDocumentRequestSchema,
@@ -112,6 +116,11 @@ async def process_document(
     Access Control:
     * Users can only process documents in their organization.
     """
+
+    require_key_under_prefix(
+        request.s3_key,
+        f"knowledge_base/{user.selected_organization_id}/{request.document_uuid}/",
+    )
 
     try:
         # Extract filename from s3_key

@@ -4,13 +4,29 @@ from datetime import datetime, timezone
 from loguru import logger
 from pydantic import ValidationError
 from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
-from api.db.models import UserConfigurationModel, UserModel
+from api.db.models import AdminAuditLogModel, UserConfigurationModel, UserModel
+from api.db.outbox import add_outbox_event
 from api.enums import UserConfigurationKey
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+
+
+class DuplicateEmailError(Exception):
+    """Another user already has this email (unique index on lower(email))."""
+
+
+def _audit_row(user_id: int, organization_id, audit: dict) -> AdminAuditLogModel:
+    """admin_audit_log row for a change to user ``user_id`` (same transaction)."""
+    return AdminAuditLogModel(
+        target_type="user",
+        target_id=user_id,
+        organization_id=organization_id,
+        **audit,
+    )
 
 
 class UserClient(BaseDBClient):
@@ -196,8 +212,12 @@ class UserClient(BaseDBClient):
         email: str | None = None,
         first_name: str | None = None,
         last_name: str | None = None,
+        audit: dict | None = None,
     ) -> UserModel | None:
-        """Update a user's email / first / last name and recompute display name."""
+        """Update a user's email / first / last name and recompute display name.
+
+        ``audit`` (admin_audit_log columns) is written in the same transaction.
+        """
         async with self.async_session() as session:
             user = (
                 await session.execute(select(UserModel).where(UserModel.id == user_id))
@@ -213,6 +233,8 @@ class UserClient(BaseDBClient):
             parts = [p for p in [user.first_name, user.last_name] if p and p.strip()]
             if parts:
                 user.name = " ".join(parts)
+            if audit:
+                session.add(_audit_row(user.id, user.selected_organization_id, audit))
             try:
                 await session.commit()
             except Exception as e:
@@ -220,6 +242,57 @@ class UserClient(BaseDBClient):
                 raise e
             await session.refresh(user)
             return user
+
+    async def update_user_fields(
+        self, user_id: int, *, audit: dict | None = None, **values
+    ) -> None:
+        """Set the given UserModel columns in one transaction (no-op if empty).
+
+        ``audit`` (admin_audit_log columns) is written in the same transaction.
+        """
+        if not values:
+            return
+        async with self.async_session() as session:
+            await session.execute(
+                update(UserModel).where(UserModel.id == user_id).values(**values)
+            )
+            if audit:
+                org_id = (
+                    await session.execute(
+                        select(UserModel.selected_organization_id).where(
+                            UserModel.id == user_id
+                        )
+                    )
+                ).scalar()
+                session.add(_audit_row(user_id, org_id, audit))
+            await session.commit()
+
+    async def get_first_superuser(self) -> UserModel | None:
+        """Lowest-id user with is_superuser set."""
+        async with self.async_session() as session:
+            res = await session.execute(
+                select(UserModel)
+                .where(UserModel.is_superuser == True)  # noqa: E712
+                .order_by(UserModel.id.asc())
+                .limit(1)
+            )
+            return res.scalar_one_or_none()
+
+    async def get_superadmin_selected_organization_id(self) -> int | None:
+        """selected_organization_id of the first superuser/SUPERADMIN-role user."""
+        from api.enums import UserRole
+
+        async with self.async_session() as session:
+            stmt = (
+                select(UserModel.selected_organization_id)
+                .where(
+                    (UserModel.is_superuser == True)  # noqa: E712
+                    | (UserModel.role == UserRole.SUPERADMIN.value)
+                )
+                .order_by(UserModel.id.asc())
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none()
 
     async def get_user_activity_history(self, user_id: int) -> dict:
         """Workflows owned by the user plus their runs, with aggregate totals."""
@@ -371,7 +444,11 @@ class UserClient(BaseDBClient):
             await session.commit()
 
     async def set_user_password(
-        self, user_id: int, password_hash: str, must_change_password: bool = False
+        self,
+        user_id: int,
+        password_hash: str,
+        must_change_password: bool = False,
+        audit: dict | None = None,
     ) -> None:
         """Replace a user's password hash.
 
@@ -388,6 +465,15 @@ class UserClient(BaseDBClient):
                     must_change_password=must_change_password,
                 )
             )
+            if audit:
+                org_id = (
+                    await session.execute(
+                        select(UserModel.selected_organization_id).where(
+                            UserModel.id == user_id
+                        )
+                    )
+                ).scalar()
+                session.add(_audit_row(user_id, org_id, audit))
             await session.commit()
 
     async def get_user_by_email(self, email: str) -> UserModel | None:
@@ -408,14 +494,19 @@ class UserClient(BaseDBClient):
     async def create_user_with_email(
         self,
         email: str,
-        password_hash: str,
+        password_hash: str | None,
         first_name: str | None = None,
         last_name: str | None = None,
         name: str | None = None,
         role: str = "normal_user",
         must_change_password: bool = False,
+        email_verified_at: datetime | None = None,
+        emit_signed_up: bool = False,
     ) -> UserModel:
-        """Create a new user with email and password hash."""
+        """Create a new user with email and password hash (None = no password).
+
+        `emit_signed_up` writes a user.signed_up outbox row in the same commit
+        (public self-signup only)."""
         computed_name = name
         if not computed_name:
             parts = [p for p in [first_name, last_name] if p and p.strip()]
@@ -432,9 +523,27 @@ class UserClient(BaseDBClient):
                 name=computed_name.strip() if computed_name else None,
                 role=role,
                 must_change_password=must_change_password,
+                email_verified_at=email_verified_at,
             )
             session.add(user)
-            await session.commit()
+            try:
+                if emit_signed_up:
+                    await session.flush()  # assigns user.id
+                    await add_outbox_event(
+                        session,
+                        event_type="user.signed_up",
+                        aggregate_type="user",
+                        aggregate_id=user.id,
+                        source="api/auth",
+                        data={
+                            "user_id": user.id,
+                            "provider_id": user.provider_id,
+                            "role": role,
+                        },
+                    )
+                await session.commit()
+            except IntegrityError as e:
+                raise DuplicateEmailError(email) from e
             await session.refresh(user)
             return user
 

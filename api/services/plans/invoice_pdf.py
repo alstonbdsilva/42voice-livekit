@@ -284,7 +284,7 @@ def build_invoice_pdf(d: dict[str, Any], seller: dict[str, str] | None = None) -
     half = (PAGE_W - 2 * MARGIN) / 2
     seller_lines = _lines(seller.get("address"), "|")
     if seller.get("tax_id"):
-        seller_lines.append(f"Tax ID: {seller['tax_id']}")
+        seller_lines.append(f"{seller.get('tax_id_label') or 'Tax ID'}: {seller['tax_id']}")
     seller_lines += [v for v in (email, website) if v]
 
     buyer_name = d.get("customer_name") or d.get("customer_email") or "Customer"

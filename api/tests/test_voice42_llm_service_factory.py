@@ -15,6 +15,8 @@ def test_create_voice42_llm_service_passes_variable_extraction_usage_context():
     )
 
     with patch(
+        "api.services.pipecat.service_factory.MPS_API_URL", "https://mps.test"
+    ), patch(
         "api.services.pipecat.service_factory.Voice42LLMService"
     ) as voice42_llm_service:
         create_llm_service(

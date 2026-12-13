@@ -178,7 +178,7 @@ class TwilioHangupStrategy(HangupStrategy):
                             "runtime call context"
                         ),
                         external_message=(
-                            "Voice42 could not identify the active Twilio call. Please "
+                            "42Voice could not identify the active Twilio call. Please "
                             "retry or contact support if the problem continues."
                         ),
                         provider="twilio",

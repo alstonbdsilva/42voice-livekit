@@ -13,6 +13,7 @@ from api.services.campaign.source_sync import (
     ValidationResult,
 )
 from api.services.storage import storage_fs
+from api.services.storage_keys import key_under_prefix
 
 
 class CSVSyncService(CampaignSourceSyncService):
@@ -79,6 +80,14 @@ class CSVSyncService(CampaignSourceSyncService):
         require_e164: bool = True,
     ) -> ValidationResult:
         """Validate a CSV source file for campaign creation."""
+        if organization_id is not None and not key_under_prefix(
+            source_id, f"campaigns/{organization_id}/"
+        ):
+            return ValidationResult(
+                is_valid=False,
+                error=ValidationError(message="Invalid storage key"),
+            )
+
         try:
             csv_data = await self._fetch_csv_data(source_id)
         except ValueError as e:

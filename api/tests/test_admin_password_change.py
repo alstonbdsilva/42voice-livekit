@@ -50,7 +50,10 @@ async def test_typed_password_is_stored_hashed_forced_to_change_and_emailed():
         )
     stored_hash = db.set_user_password.await_args.args[1]
     assert stored_hash != "NewPass#2026" and verify_password("NewPass#2026", stored_hash)
-    assert db.set_user_password.await_args.kwargs == {"must_change_password": True}
+    kwargs = db.set_user_password.await_args.kwargs
+    assert kwargs["must_change_password"] is True
+    assert kwargs["audit"]["action"] == "user.password_reset"
+    assert kwargs["audit"]["after"] == {"reset": True}
     send.assert_awaited_once()
     assert send.await_args.kwargs["to_email"] == "client@x.com"
     assert send.await_args.kwargs["new_password"] == "NewPass#2026"

@@ -12,7 +12,7 @@ from api.tasks.function_names import FunctionNames
 setup_logging()
 
 # Now import ARQ and task dependencies
-from arq import create_pool, cron
+from arq import create_pool, cron, func
 from arq.connections import ArqRedis, RedisSettings
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
@@ -57,6 +57,14 @@ REDIS_SETTINGS = RedisSettings(
     ssl_check_hostname=False if use_ssl else None,
 )
 
+from api.tasks import (
+    billing_housekeeping,
+    billing_reconcile,
+    billing_topup,
+    billing_webhooks,
+    commission,
+    event_backbone,
+)
 from api.tasks.campaign_tasks import (
     process_campaign_batch,
     sync_campaign_source,
@@ -68,20 +76,38 @@ from api.tasks.text_chat_inactivity import (
     sweep_inactive_text_chat_sessions,
 )
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
-from api.tasks.workflow_completion import process_workflow_completion
+from api.tasks.workflow_completion import (
+    WORKFLOW_COMPLETION_MAX_TRIES,
+    process_workflow_completion,
+)
+
+
+# Billing slices add their tasks to each module's FUNCTIONS / CRON_JOBS lists.
+_BILLING_TASK_MODULES = (
+    billing_webhooks,
+    billing_housekeeping,
+    billing_reconcile,
+    billing_topup,
+    commission,
+    event_backbone,
+)
+_BILLING_FUNCTIONS = [f for m in _BILLING_TASK_MODULES for f in m.FUNCTIONS]
+_BILLING_CRON_JOBS = [c for m in _BILLING_TASK_MODULES for c in m.CRON_JOBS]
 
 
 class WorkerSettings:
     functions = [
         run_integrations_post_workflow_run,
-        process_workflow_completion,
+        func(process_workflow_completion, max_tries=WORKFLOW_COMPLETION_MAX_TRIES),
         sync_campaign_source,
         process_campaign_batch,
         process_knowledge_base_document,
         deliver_webhook,
         complete_inactive_text_chat_session,
+        *_BILLING_FUNCTIONS,
     ]
     cron_jobs = [
+        *_BILLING_CRON_JOBS,
         # Safety net for webhook deliveries whose ARQ job was lost (worker
         # restart / Redis flush): re-enqueue any pending delivery that is overdue.
         cron(

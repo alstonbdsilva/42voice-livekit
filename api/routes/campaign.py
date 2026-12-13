@@ -15,14 +15,17 @@ from api.constants import (
 )
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import OrganizationConfigurationKey, UserRole
+from api.enums import OrganizationConfigurationKey
 from api.services.auth.depends import get_user
+from api.services.auth.scope import user_id_scope
+from api.services.billing.access import require_billing_write
 from api.services.campaign.runner import campaign_runner_service
 from api.services.campaign.source_sync import CampaignSourceSyncService
 from api.services.campaign.source_sync_factory import get_sync_service
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.reports import generate_campaign_report_csv
 from api.services.storage import storage_fs
+from api.services.storage_keys import require_key_under_prefix
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -32,15 +35,6 @@ from api.services.telephony.outbound_readiness import (
 
 router = APIRouter(prefix="/campaign")
 
-
-def _user_id_scope(user: UserModel) -> Optional[int]:
-    """Return user_id for normal users (clients) to isolate their access.
-
-    Partner admins and superusers return None (allowing org-wide access).
-    """
-    if not user.is_superuser and getattr(user, "role", None) == UserRole.NORMAL_USER.value:
-        return user.id
-    return None
 
 
 async def _get_org_concurrent_limit(organization_id: int) -> int:
@@ -496,6 +490,9 @@ async def _validate_campaign_source(
     workflow,
 ) -> None:
     """Check the contact file against the carrier and the agent that will use it."""
+    if source_type == "csv":
+        require_key_under_prefix(source_id, f"campaigns/{organization_id}/")
+
     require_e164 = await requires_e164_destinations(
         telephony_configuration_id,
         organization_id,
@@ -606,7 +603,7 @@ async def _setup_changes(
     return changes
 
 
-@router.post("/create")
+@router.post("/create", dependencies=[Depends(require_billing_write)])
 async def create_campaign(
     request: CreateCampaignRequest,
     user: UserModel = Depends(get_user),
@@ -704,7 +701,7 @@ async def get_campaigns(
     """Get campaigns for user's organization"""
     campaigns = await db_client.get_campaigns(
         user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
 
     # Get workflow names for all campaigns
@@ -750,7 +747,7 @@ async def get_campaign(
     campaign = await db_client.get_campaign(
         campaign_id,
         user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -772,7 +769,7 @@ async def get_campaign(
     )
 
 
-@router.post("/{campaign_id}/start")
+@router.post("/{campaign_id}/start", dependencies=[Depends(require_billing_write)])
 async def start_campaign(
     campaign_id: int,
     user: UserModel = Depends(get_user),
@@ -792,7 +789,7 @@ async def start_campaign(
     campaign = await db_client.get_campaign(
         campaign_id,
         user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -842,7 +839,7 @@ async def pause_campaign(
     campaign = await db_client.get_campaign(
         campaign_id,
         user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -872,7 +869,7 @@ async def pause_campaign(
     )
 
 
-@router.patch("/{campaign_id}")
+@router.patch("/{campaign_id}", dependencies=[Depends(require_billing_write)])
 async def update_campaign(
     campaign_id: int,
     request: UpdateCampaignRequest,
@@ -887,7 +884,7 @@ async def update_campaign(
     campaign = await db_client.get_campaign(
         campaign_id,
         user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -1059,7 +1056,7 @@ class RedialCampaignRequest(BaseModel):
         return self
 
 
-@router.post("/{campaign_id}/redial")
+@router.post("/{campaign_id}/redial", dependencies=[Depends(require_billing_write)])
 async def redial_campaign(
     campaign_id: int,
     request: RedialCampaignRequest,
@@ -1144,7 +1141,7 @@ async def redial_campaign(
     )
 
 
-@router.post("/{campaign_id}/resume")
+@router.post("/{campaign_id}/resume", dependencies=[Depends(require_billing_write)])
 async def resume_campaign(
     campaign_id: int,
     user: UserModel = Depends(get_user),
@@ -1311,7 +1308,7 @@ async def get_campaign_leads(
 ) -> CampaignLeadsResponse:
     """Get paginated candidates / leads for a campaign."""
     campaign = await db_client.get_campaign(
-        campaign_id, user.selected_organization_id, user_id=_user_id_scope(user)
+        campaign_id, user.selected_organization_id, user_id=await user_id_scope(user)
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -1336,7 +1333,7 @@ async def get_campaign_leads(
     )
 
 
-@router.post("/{campaign_id}/leads")
+@router.post("/{campaign_id}/leads", dependencies=[Depends(require_billing_write)])
 async def add_campaign_leads(
     campaign_id: int,
     request: AddCampaignLeadsRequest,
@@ -1344,7 +1341,7 @@ async def add_campaign_leads(
 ):
     """Manually add candidates / leads to a campaign."""
     campaign = await db_client.get_campaign(
-        campaign_id, user.selected_organization_id, user_id=_user_id_scope(user)
+        campaign_id, user.selected_organization_id, user_id=await user_id_scope(user)
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -1377,7 +1374,7 @@ async def stop_campaign(
 ) -> CampaignResponse:
     """Gracefully stop a running or paused campaign."""
     campaign = await db_client.get_campaign(
-        campaign_id, user.selected_organization_id, user_id=_user_id_scope(user)
+        campaign_id, user.selected_organization_id, user_id=await user_id_scope(user)
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -1399,7 +1396,7 @@ async def stop_campaign(
     )
 
 
-@router.post("/{campaign_id}/restart")
+@router.post("/{campaign_id}/restart", dependencies=[Depends(require_billing_write)])
 async def restart_campaign(
     campaign_id: int,
     request: RestartCampaignRequest,
@@ -1407,7 +1404,7 @@ async def restart_campaign(
 ) -> CampaignResponse:
     """Restart or re-run a campaign in-place (mode: 'failed_only' or 'all')."""
     campaign = await db_client.get_campaign(
-        campaign_id, user.selected_organization_id, user_id=_user_id_scope(user)
+        campaign_id, user.selected_organization_id, user_id=await user_id_scope(user)
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -1444,7 +1441,7 @@ async def get_campaign_analytics(
 ) -> CampaignAnalyticsResponse:
     """Get rich campaign analytics: outcome breakdown, duration distribution, and hourly volume timeline."""
     campaign = await db_client.get_campaign(
-        campaign_id, user.selected_organization_id, user_id=_user_id_scope(user)
+        campaign_id, user.selected_organization_id, user_id=await user_id_scope(user)
     )
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")

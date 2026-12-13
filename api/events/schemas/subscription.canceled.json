@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "subscription.canceled v1 data",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "type": "string"
+    },
+    "provider_subscription_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "provider"
+  ],
+  "additionalProperties": true
+}

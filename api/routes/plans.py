@@ -22,11 +22,13 @@ from api.constants import (
 )
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import UserRole
 from api.services.auth.depends import get_superuser, get_user
+from api.services.auth.scope import user_id_scope
 from api.services.plans import stripe_client
 from api.services.plans.finance import PERIODS, finance_summary
 from api.services.plans.invoice_pdf import build_invoice_pdf
+from api.services.plans import wallet as wallet_service
+from api.services.billing.flags import ledger_reads_enabled
 from api.services.plans.cost_model import (
     DEFAULT_ASSUMPTIONS,
     MIN_CHARGE_CENTS,
@@ -132,7 +134,7 @@ def _is_super_admin(user: UserModel) -> bool:
 
 
 async def _wallet_payload(org_id: int, user: UserModel | None = None) -> dict[str, Any]:
-    wallet = await db_client.get_wallet(org_id)
+    wallet = await wallet_service.get_wallet(org_id)
     wallet["purchases"] = await db_client.list_purchases(organization_id=org_id)
     # Super admins are never limited by minutes.
     wallet["unlimited"] = bool(user is not None and _is_super_admin(user))
@@ -335,18 +337,27 @@ def _display_name(user: UserModel) -> str | None:
 @router.get("/blocked-calls")
 async def blocked_calls(user: UserModel = Depends(get_user)):
     """Calls refused for lack of a plan, newest first (for notifications)."""
-    # Clients share their partner's organization: they see their own agents only.
-    is_client = getattr(user, "role", None) == UserRole.NORMAL_USER.value
-    owner = user.id if is_client and not _is_super_admin(user) else None
     return {
         "calls": await db_client.list_blocked_calls(
-            _org_id(user), agent_owner_id=owner
+            _org_id(user), agent_owner_id=await user_id_scope(user)
         )
     }
 
 
+def _legacy_checkout_gone() -> HTTPException:
+    return HTTPException(
+        status_code=410,
+        detail={
+            "code": "legacy_checkout_disabled",
+            "message": "This checkout is retired. Please buy from the Billing page.",
+        },
+    )
+
+
 @router.post("/{plan_id}/checkout")
 async def checkout(plan_id: int, user: UserModel = Depends(get_user)):
+    if await ledger_reads_enabled():
+        raise _legacy_checkout_gone()
     org_id = _org_id(user)
     if _is_super_admin(user):
         raise HTTPException(
@@ -388,6 +399,8 @@ async def checkout(plan_id: int, user: UserModel = Depends(get_user)):
 @router.post("/confirm")
 async def confirm(body: ConfirmRequest, user: UserModel = Depends(get_user)):
     """Called when the buyer returns from Stripe; also works without webhooks."""
+    if await ledger_reads_enabled():
+        raise _legacy_checkout_gone()
     org_id = _org_id(user)
     purchase = await db_client.get_purchase_by_session(body.session_id)
     if purchase is None or purchase["organization_id"] != org_id:
@@ -409,6 +422,10 @@ async def confirm(body: ConfirmRequest, user: UserModel = Depends(get_user)):
 
 @router.post("/stripe/webhook")
 async def stripe_webhook(request: Request):
+    if await ledger_reads_enabled():
+        # Minutes credited here would be unusable; 200 so Stripe stops retrying.
+        logger.warning("Ignoring legacy plans Stripe webhook: ledger reads are on")
+        return {"received": True, "ignored": True}
     payload = await request.body()
     if not stripe_client.verify_webhook_signature(
         payload, request.headers.get("stripe-signature")

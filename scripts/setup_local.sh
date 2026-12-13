@@ -30,7 +30,7 @@ trap cleanup EXIT
 
 echo -e "${BLUE}"
 echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║                    Voice42 Local Setup                        ║"
+echo "║                    42Voice Local Setup                        ║"
 echo "║       Local docker deployment, optional TURN server          ║"
 echo "╚══════════════════════════════════════════════════════════════╝"
 echo -e "${NC}"
@@ -108,7 +108,7 @@ FORCE_TURN_RELAY="${FORCE_TURN_RELAY:-false}"
 ENABLE_TELEMETRY="${ENABLE_TELEMETRY:-true}"
 
 # Container registry (defaults to the public OSS registry)
-REGISTRY="${REGISTRY:-voice42-local}"
+REGISTRY="${REGISTRY:-42voice-local}"
 
 echo ""
 echo -e "${GREEN}Configuration:${NC}"

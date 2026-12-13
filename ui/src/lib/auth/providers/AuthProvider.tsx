@@ -13,6 +13,9 @@ export interface AuthContextType {
   isAuthenticated: boolean;
   loading: boolean;
   getAccessToken: () => Promise<string>;
+  // Local auth: refresh the access token now (after a 401). Resolves to the
+  // new token, or null when the session is over (the user is sent to login).
+  refreshAccessToken?: () => Promise<string | null>;
   redirectToLogin: () => void;
   logout: () => Promise<void>;
   provider: string;

@@ -207,7 +207,7 @@ def test_google_http_statuses_are_distinct_without_message_parsing():
 def test_voice42_boundary_changes_attribution():
     quota = classify_http_response(
         402,
-        "Insufficient Voice42 credits",
+        "Insufficient 42Voice credits",
         source=ErrorSource.LLM,
         provider="voice42",
     )

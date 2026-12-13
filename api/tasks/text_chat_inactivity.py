@@ -48,21 +48,24 @@ async def sweep_inactive_text_chat_sessions(_ctx) -> None:
             break
 
         for text_session in inactive_sessions:
+            inactivity_timeout_seconds = _text_chat_inactivity_timeout_seconds(
+                text_session
+            )
             inactivity_deadline = _text_chat_inactivity_deadline(
                 text_session,
-                inactivity_timeout_seconds=_text_chat_inactivity_timeout_seconds(
-                    text_session
-                ),
+                inactivity_timeout_seconds=inactivity_timeout_seconds,
             )
             if inactivity_deadline > completed_at:
                 continue
 
             run_id = text_session.workflow_run_id
             try:
+                # Complete at the last activity, so the idle wait is not billed.
                 await _enqueue_inactive_text_chat_completion(
                     run_id=run_id,
                     expected_revision=text_session.revision,
-                    completed_at=inactivity_deadline,
+                    completed_at=inactivity_deadline
+                    - timedelta(seconds=inactivity_timeout_seconds),
                 )
                 enqueued_count += 1
             except Exception as e:  # noqa: BLE001 - retry on the next sweep

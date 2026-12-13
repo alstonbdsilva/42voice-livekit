@@ -1,0 +1,102 @@
+---
+title: "Partners runbook"
+description: "How partners and their clients work, how commission is run, and the steps to move existing partner clients into their own orgs."
+---
+
+This page is for the operator. The design and decisions are in `partner-design.md` at the repo root. Where this page and the design differ, the design wins and this page should be fixed.
+
+## How partners and clients work now
+
+- Every client has its own organization (`org_type='customer'`, linked to the partner by `partner_org_id`). The client user is the only member and the billing admin. No normal user belongs to a partner org any more.
+- A partner can open a client's account ("act as client") and has full campaign control there: create, edit, start, resume, redial and leads. Billing, API keys, users and organization-settings writes stay excluded.
+- Clients pay for their own minutes. Partner-run agents, tests and campaigns spend the client's balance, never the partner's.
+- A client that is read-only blocks the partner too.
+- Every act-as write is written to the audit log (`partner.act_as`), along with entering a workspace (`partner.act_as.start`). Request bodies are not logged.
+- New clients get the standard self-signup trial. A partner can create at most 5 trial-granted clients per rolling 30 days (`partner.trial_cap_per_30d`); further clients get no trial.
+
+## Commission
+
+### Tiers
+
+Tier is set by the partner's **net revenue for the calendar month (UTC)**, converted to GBP for qualification only.
+
+| Tier | Monthly revenue (GBP, net of tax) | Package rate | Top-up rate |
+|---|---|---|---|
+| Bronze | £0 and above | 15% | 10% |
+| Silver | £2,000 and above | 20% | 12% |
+| Gold | £10,000 and above | 25% | 15% |
+
+- The tier rate applies to the whole month's revenue, not in bands. A partner at exactly £2,000.00 is Silver.
+- Package = subscriptions and setup. Top-up = packs and auto top-up. Migration payments earn nothing.
+- Commission is paid **in the currency of the payment**. FX rates only decide the tier.
+- FX rates and tier thresholds are set in the super admin commission screens (`/superuser/commission`). A currency with no FX rate blocks a close with `fx_rate_missing`.
+
+### Overrides
+
+- A partner can have a fixed rate per category (package and top-up), set by super admin. Clearing it returns the partner to the tier rates.
+- The override in force when the month is **closed** applies to that whole month.
+
+### Monthly cycle
+
+1. The preview is live. Partners see provisional figures and "revenue to next tier". Nothing is final.
+2. Super admin closes the month, for one partner or all. Closing is **not automatic**, and it is **permanent**: the statement is immutable. Closing an already closed period returns the same statement. Periods close in order per partner, and a period that has not ended cannot be closed.
+3. Super admin marks the statement paid with a reference. This only records the payment. The money moves outside the platform. Marking paid is idempotent.
+
+### Adjustments, fees and disputes
+
+- **Adjustments:** super admin adds a signed amount in one currency, with a category and a reason. Corrections are always new rows on the next statement.
+- **Manual setup or build fees:** super admin records them as a manual `setup` payment. They post to the ledger and earn commission like any payment, but grant no minutes. A wrong entry is fixed with a commission adjustment and a reversing manual fee.
+- **Disputes:** when a payment is disputed, the commission already paid is clawed back on the next statement. If the dispute is won, the amount is reinstated. Anything messier needs a super admin adjustment.
+- **No refunds.** There is no refund action in the platform. Payments are non-refundable (see the billing runbook).
+
+### Staging flag
+
+`COMMISSION_INCLUDE_TEST_PAYMENTS` (`api/.env.example`) makes test-mode payments earn commission. Set it to `true` on staging only. It defaults to `false`.
+
+## Moving existing clients
+
+Legacy clients sit inside partner orgs. This procedure moves them into their own orgs. Work one partner at a time.
+
+### Prerequisites
+
+- `AUTH_PROVIDER=local`. Stack users are reported, not moved, because the Stack sign-in path re-adds them to the partner org on each request.
+- `BILLING_COUNTRY_HEADER` is set (`CF-IPCountry` behind Cloudflare). Without it nobody can start paid billing.
+- Clients have been told about the move. Their balance and their agents' phone numbers and embeds are affected if they have no trial.
+
+### Steps
+
+1. **Deploy** the migration and code. New clients stop landing in partner orgs from this point.
+2. **Back up** the database with `pg_dump`. This is the only complete undo.
+3. **Dry-run and review.** The default mode runs the migration for real and then rolls back, so the report shows exactly what execute would do:
+
+   ```bash
+   python -m api.scripts.migrate_partner_clients --dry-run --partner-org ID
+   ```
+
+   Review the JSON report before going on. Check for:
+   - `needs_manual` items (for example Stack users, ARI-connected telephony, or routing conflicts). These are reported for manual handling and are not moved automatically.
+   - copied credentials (partner webhook and carrier credentials, and BYO model keys copied into the client org)
+   - cloned carrier configs (the client's calls still bill the partner's carrier account)
+4. **Pause campaigns** for that partner. Execute refuses to run while a campaign is running, a queued run is processing, or a usage reservation is held (calls in flight).
+5. **Execute** for one partner:
+
+   ```bash
+   python -m api.scripts.migrate_partner_clients --execute --partner-org ID
+   ```
+
+   Add `--no-trial` only for a hard zero-minute start. Each client is moved in its own transaction, all or nothing.
+6. **Verify:**
+
+   ```bash
+   python -m api.scripts.migrate_partner_clients --verify --partner-org ID
+   ```
+
+   Exit code 1 means problems were found. Fix them before the next partner.
+7. **Restart** the API, the ARQ worker and the ARI workers. Cached telephony configs and per-org counters are per process and still point at the old org until restarted.
+8. **Roll back if needed:**
+
+   ```bash
+   python -m api.scripts.migrate_partner_clients --rollback --batch UUID [--client-org ID]
+   ```
+
+   The batch UUID is in the execute report. Rollback is a tool for the first hours. It is **refused** for a client that has a succeeded payment, a non-trial ledger grant, or any row created after the migration that the log does not know about. A refused client shows as `refused` in the output, and the command exits with code 1. Restore from the `pg_dump` if a refused client must be undone.

@@ -7,6 +7,15 @@ from fastapi import HTTPException
 from loguru import logger
 
 from api.constants import MPS_API_URL
+
+
+def _require_mps_url() -> str:
+    if not MPS_API_URL:
+        raise ValueError(
+            "Managed 42Voice services are not configured. Choose another provider "
+            "in Model configurations."
+        )
+    return MPS_API_URL
 from api.errors.failure import (
     ErrorSource,
     annotate_failure_metadata,
@@ -434,7 +443,7 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.VOICE42.value:
-        base_url = MPS_API_URL.replace("http://", "ws://").replace("https://", "wss://")
+        base_url = _require_mps_url().replace("http://", "ws://").replace("https://", "wss://")
         language = getattr(user_config.stt, "language", None) or "multi"
 
         if voice42_stt_uses_flux_language(language):
@@ -785,7 +794,7 @@ def create_tts_service(
         )
     elif user_config.tts.provider == ServiceProviders.VOICE42.value:
         # Convert HTTP URL to WebSocket URL for TTS
-        base_url = MPS_API_URL.replace("http://", "ws://").replace("https://", "wss://")
+        base_url = _require_mps_url().replace("http://", "ws://").replace("https://", "wss://")
         return Voice42TTSService(
             base_url=base_url,
             api_key=user_config.tts.api_key,
@@ -1167,7 +1176,7 @@ def create_llm_service_from_provider(
         )
     elif provider == ServiceProviders.VOICE42.value:
         return Voice42LLMService(
-            base_url=f"{MPS_API_URL}/api/v1/llm",
+            base_url=f"{_require_mps_url()}/api/v1/llm",
             api_key=api_key,
             correlation_id=correlation_id,
             usage_context=usage_context,

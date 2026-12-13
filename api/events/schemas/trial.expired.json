@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trial.expired v1 data",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "organization_id"
+  ],
+  "additionalProperties": true
+}

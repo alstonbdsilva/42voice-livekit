@@ -188,4 +188,4 @@ def _reject_voice42_provider(section: str, service) -> None:
     if service is None:
         return
     if getattr(service, "provider", None) == ServiceProviders.VOICE42:
-        raise ValueError(f"BYOK {section} cannot use Voice42 provider")
+        raise ValueError(f"BYOK {section} cannot use 42Voice provider")

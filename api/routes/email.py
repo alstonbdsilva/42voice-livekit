@@ -13,7 +13,7 @@ router = APIRouter(
 
 class SendTestEmailRequest(BaseModel):
     to_email: str
-    subject: str = "Test Email from Voice42"
+    subject: str = "Test Email from 42Voice"
     body: str = "Hello! This is a test email sent via Resend SMTP."
     html_body: Optional[str] = None
     from_email: Optional[str] = None

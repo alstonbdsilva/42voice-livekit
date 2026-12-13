@@ -147,7 +147,7 @@ function Assert-PathExists([string]$Path, [string]$Message) {
 
 Write-Info ''
 Write-Info '╔══════════════════════════════════════════════════════════════╗'
-Write-Info '║                    Voice42 Local Setup                        ║'
+Write-Info '║                    42Voice Local Setup                        ║'
 Write-Info '║       Local docker deployment, optional TURN server          ║'
 Write-Info '╚══════════════════════════════════════════════════════════════╝'
 Write-Info ''
@@ -201,7 +201,7 @@ if ($UseCoturn) {
 }
 
 $EnableTelemetry = if ([string]::IsNullOrEmpty($env:ENABLE_TELEMETRY)) { 'true' } else { $env:ENABLE_TELEMETRY }
-$Registry = if ([string]::IsNullOrEmpty($env:REGISTRY)) { 'voice42-local' } else { $env:REGISTRY }
+$Registry = if ([string]::IsNullOrEmpty($env:REGISTRY)) { '42voice-local' } else { $env:REGISTRY }
 
 Write-Host ''
 Write-Success 'Configuration:'

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trial.granted v1 data",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "integer"
+    },
+    "days": {
+      "type": "integer"
+    },
+    "minutes": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
+    "user_id": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "organization_id",
+    "days",
+    "minutes"
+  ],
+  "additionalProperties": true
+}

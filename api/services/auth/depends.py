@@ -1,12 +1,12 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Query, WebSocket
+from fastapi import Depends, Header, HTTPException, Query, Request, WebSocket
 from loguru import logger
 
 from api.constants import AUTH_PROVIDER
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import PostHogEvent
+from api.enums import OrganizationType, PostHogEvent
 from api.services.auth.stack_auth import stackauth
 from api.services.organization_bootstrap import ensure_organization_bootstrapped
 from api.services.posthog_client import (
@@ -41,12 +41,16 @@ ORGANIZATION_DISABLED_MESSAGE = (
 async def ensure_account_active(user: UserModel) -> None:
     """Block disabled accounts and accounts of a disabled partner organization.
 
-    Superusers are never blocked, so an admin can't lock themselves out.
+    Developers are never blocked. A super admin is blocked only when a
+    developer disabled that account (no other path can disable one), never by
+    a disabled organization, so an admin can't lock themselves out.
     """
-    if user.is_superuser:
+    if getattr(user, "is_developer", False):
         return
     if getattr(user, "is_active", True) is False:
         raise HTTPException(status_code=403, detail=ACCOUNT_DISABLED_MESSAGE)
+    if user.is_superuser:
+        return
     if user.selected_organization_id:
         org = await db_client.get_organization_by_id(user.selected_organization_id)
         if org is not None and getattr(org, "is_active", True) is False:
@@ -56,6 +60,23 @@ async def ensure_account_active(user: UserModel) -> None:
 async def get_user(
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+    request: Request = None,
+) -> UserModel:
+    """Authenticated user. With ``request`` (FastAPI injects it), a partner's
+    ``X-Act-As-Org`` header is resolved; direct calls without it (get_superuser,
+    get_admin_user, get_user_ws) can never act-as."""
+    user = await _authenticate(authorization, x_api_key)
+    if request is None:
+        return user
+    from api.services.auth.act_as import act_as_from_connection
+
+    return await act_as_from_connection(
+        user, request, request.method, via_api_key=bool(x_api_key)
+    )
+
+
+async def _authenticate(
+    authorization: str | None, x_api_key: str | None
 ) -> UserModel:
     # ------------------------------------------------------------------
     # Check if API key is provided (takes precedence)
@@ -128,7 +149,9 @@ async def get_user(
             organization,
             org_was_created,
         ) = await db_client.get_or_create_organization_by_provider_id(
-            org_provider_id=selected_team_id, user_id=user_model.id
+            org_provider_id=selected_team_id,
+            user_id=user_model.id,
+            org_type=OrganizationType.CUSTOMER.value,
         )
         if org_was_created:
             _sync_created_organization_to_posthog(
@@ -294,6 +317,13 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
 
     try:
         payload = decode_jwt_token(token)
+        # Password-reset and calendar-state tokens share the signing secret
+        # and carry "purpose"; they are never access tokens.
+        if payload.get("purpose") is not None:
+            raise ValueError("not an access token")
+        sid = payload.get("sid")
+        if sid is not None and payload.get("typ") != "access":
+            raise ValueError("not an access token")
         user = await db_client.get_user_by_id(int(payload["sub"]))
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
@@ -301,6 +331,18 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
         raise
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    if sid is not None:
+        from api.services.auth.user_sessions import is_sid_revoked
+
+        if await is_sid_revoked(str(sid), user.id):
+            raise HTTPException(status_code=401, detail="Session has been revoked")
+    else:
+        # Legacy 30-day token from before sessions: accepted until it expires,
+        # unless the user changed password/email or signed out everywhere.
+        valid_after = getattr(user, "tokens_valid_after", None)
+        if valid_after is not None and int(payload.get("iat", 0)) <= valid_after.timestamp():
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     # Disabled accounts stop working immediately, even with a valid token.
     await ensure_account_active(user)
@@ -363,6 +405,24 @@ async def get_superuser(
     if not user.is_superuser:
         raise HTTPException(
             status_code=403, detail="Access denied. Superuser privileges required."
+        )
+
+    return user
+
+
+async def get_developer(
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserModel:
+    """Platform developer (above super admin).
+
+    Signed-in session only: an API key never carries developer rights, so a
+    leaked key cannot change roles or maintenance mode.
+    """
+    user = await _authenticate(authorization, None)
+
+    if not getattr(user, "is_developer", False):
+        raise HTTPException(
+            status_code=403, detail="Access denied. Developer privileges required."
         )
 
     return user
@@ -443,7 +503,12 @@ async def get_user_ws(
             # Use the same logic as get_user but with token from query
             authorization = f"Bearer {token}"
             user = await get_user(authorization, None)
-        return user
+        from api.services.auth.act_as import WS, act_as_from_connection
+
+        return await act_as_from_connection(
+            user, websocket, WS, via_api_key=bool(api_key)
+        )
     except HTTPException as e:
-        await websocket.close(code=1008, reason=e.detail)
+        reason = e.detail if isinstance(e.detail, str) else e.detail.get("code", "")
+        await websocket.close(code=1008, reason=reason)
         raise

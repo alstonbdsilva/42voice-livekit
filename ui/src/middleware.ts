@@ -2,7 +2,14 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { getServerBackendUrl } from '@/lib/apiClient';
-import { OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
+import { OSS_REFRESH_COOKIE, OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
+import {
+  clearSessionCookies,
+  jwtExpiry,
+  refreshSession,
+  tokenNeedsRefresh,
+  writeSessionTokens,
+} from '@/lib/auth/sessionRefresh';
 
 // Paths that don't require authentication in OSS mode.
 // `/embed` serves the public website widget (e.g. /embed/voice42-widget.js),
@@ -13,6 +20,7 @@ const PUBLIC_PATHS = [
   '/auth/signup',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/auth/oauth/complete',
   '/embed',
 ];
 
@@ -55,7 +63,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const token = request.cookies.get(OSS_TOKEN_COOKIE)?.value;
+  let token = request.cookies.get(OSS_TOKEN_COOKIE)?.value;
+  const refreshToken = request.cookies.get(OSS_REFRESH_COOKIE)?.value;
   const userCookie = request.cookies.get(OSS_USER_COOKIE)?.value;
   const { pathname } = request.nextUrl;
 
@@ -68,8 +77,43 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  const toLogin = () => {
+    const response = NextResponse.redirect(new URL('/auth/login', request.url));
+    clearSessionCookies(response.cookies, request);
+    return response;
+  };
+
+  // Refresh the 15-minute access token before it expires (Phase 2). The new
+  // pair goes on the request too, so server components rendering this very
+  // request read the fresh token.
+  let refreshed: { token: string; refreshToken: string } | null = null;
+  if (refreshToken && (!token || tokenNeedsRefresh(token))) {
+    const result = await refreshSession(refreshToken, request.headers.get('user-agent'));
+    if (result.ok) {
+      refreshed = { token: result.token, refreshToken: result.refreshToken };
+      token = result.token;
+      request.cookies.set(OSS_TOKEN_COOKIE, result.token);
+      request.cookies.set(OSS_REFRESH_COOKIE, result.refreshToken);
+    } else if (result.definitive) {
+      return toLogin();
+    }
+    // Otherwise (a parallel refresh won, backend unreachable) let the page
+    // load; the browser already has, or will get, the winner's cookies.
+  } else if (!refreshToken && token) {
+    // Legacy 30-day token without a refresh token: fine until it expires.
+    const exp = jwtExpiry(token);
+    if (exp !== null && exp * 1000 <= Date.now()) return toLogin();
+  }
+
+  const withTokens = (response: NextResponse) => {
+    if (refreshed) writeSessionTokens(response.cookies, request, refreshed.token, refreshed.refreshToken);
+    return response;
+  };
+  const next = () => withTokens(NextResponse.next({ request: { headers: request.headers } }));
+
   // If no token, redirect to login
   if (!token) {
+    if (refreshToken) return next();
     const loginUrl = new URL('/auth/login', request.url);
     return NextResponse.redirect(loginUrl);
   }
@@ -81,19 +125,19 @@ export async function middleware(request: NextRequest) {
       if (parsed.must_change_password) {
         if (!pathname.startsWith('/auth/change-password')) {
           const changePwdUrl = new URL('/auth/change-password', request.url);
-          return NextResponse.redirect(changePwdUrl);
+          return withTokens(NextResponse.redirect(changePwdUrl));
         }
-        return NextResponse.next();
+        return next();
       }
     } catch {}
   }
 
   // If password change is not required, prevent navigating back to /auth/change-password
   if (pathname === '/auth/change-password') {
-    return NextResponse.redirect(new URL('/overview', request.url));
+    return withTokens(NextResponse.redirect(new URL('/overview', request.url)));
   }
 
-  return NextResponse.next();
+  return next();
 }
 
 // Configure which routes the middleware runs on

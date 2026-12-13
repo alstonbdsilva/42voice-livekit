@@ -55,11 +55,26 @@ async def test_user_of_disabled_partner_is_blocked_even_if_user_is_active():
 
 
 @pytest.mark.asyncio
-async def test_superuser_is_never_blocked():
+async def test_superuser_is_never_blocked_by_a_disabled_org():
     lookup = AsyncMock(return_value=_org(False))
     with patch("api.services.auth.depends.db_client.get_organization_by_id", new=lookup):
-        await ensure_account_active(_user(is_superuser=True, is_active=False))
+        await ensure_account_active(_user(is_superuser=True))
     lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_superuser_disabled_by_a_developer_is_blocked():
+    with pytest.raises(HTTPException) as exc:
+        await ensure_account_active(_user(is_superuser=True, is_active=False))
+    assert exc.value.status_code == 403
+    assert exc.value.detail == ACCOUNT_DISABLED_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_developer_is_never_blocked():
+    await ensure_account_active(
+        _user(is_superuser=True, is_developer=True, is_active=False)
+    )
 
 
 @pytest.mark.asyncio

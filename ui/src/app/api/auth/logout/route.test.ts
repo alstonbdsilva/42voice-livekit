@@ -8,7 +8,7 @@ vi.mock('next/headers', () => ({
   cookies: vi.fn(async () => cookieStore),
 }));
 
-import { OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
+import { OSS_REFRESH_COOKIE, OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
 
 import { POST } from './route';
 
@@ -26,13 +26,14 @@ describe('POST /api/auth/logout', () => {
     vi.unstubAllEnvs();
   });
 
-  it('expires both session cookies', async () => {
+  it('expires every session cookie', async () => {
     const response = await POST(makeRequest('https://app.voice42.com/api/auth/logout'));
 
     expect(response.status).toBe(200);
     expect(cookieStore.set.mock.calls.map((call) => call[0])).toEqual([
       OSS_TOKEN_COOKIE,
       OSS_USER_COOKIE,
+      OSS_REFRESH_COOKIE,
     ]);
     for (const [, value, options] of cookieStore.set.mock.calls) {
       expect(value).toBe('');
@@ -51,5 +52,22 @@ describe('POST /api/auth/logout', () => {
     cookieStore.set.mockClear();
     await POST(makeRequest('http://10.56.20.71/api/auth/logout', 'https'));
     expect(cookieStore.set.mock.calls[0][2].secure).toBe(true);
+  });
+
+  it('ends the backend session with the refresh token', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = new NextRequest('https://app.voice42.com/api/auth/logout', {
+      method: 'POST',
+      headers: new Headers({ cookie: `${OSS_REFRESH_COOKIE}=rt-1` }),
+    });
+
+    await POST(request);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/api\/v1\/auth\/logout$/);
+    expect(JSON.parse(init.body as string)).toEqual({ refresh_token: 'rt-1' });
+    vi.unstubAllGlobals();
   });
 });

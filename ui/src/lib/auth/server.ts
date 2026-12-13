@@ -108,6 +108,7 @@ export async function getOSSUser(): Promise<LocalUser | null> {
           provider: 'local',
           organizationId: parsed.organizationId || (parsed.organization_id ? String(parsed.organization_id) : undefined),
           is_superuser: Boolean(parsed.is_superuser),
+          is_developer: Boolean(parsed.is_developer),
           role: parsed.role,
           must_change_password: Boolean(parsed.must_change_password),
         };

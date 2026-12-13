@@ -71,6 +71,24 @@ async def send_email(
     )
 
 
+async def send_otp_email(to_email: str, code: str, expires_minutes: int = 10) -> bool:
+    """Send a sign-in / signup code. Plain text. Returns False (never raises)."""
+    body = (
+        f"Your 42Voice code is {code}.\n\n"
+        f"It expires in {expires_minutes} minutes. If you did not ask for it, "
+        "you can ignore this email.\n\n"
+        "The 42Voice Team\n"
+    )
+    try:
+        await send_email(
+            to_email=to_email, subject=f"Your 42Voice code is {code}", body=body
+        )
+        return True
+    except Exception as e:
+        logger.error(f"Sign-in code email to {to_email} failed: {e}")
+        return False
+
+
 async def send_password_reset_email(
     to_email: str,
     reset_url: str,

@@ -233,6 +233,21 @@ def _money(value: float) -> float:
     return round(value, 2)
 
 
+FX_KEY = "billing.fx_rates"
+
+
+async def load_fx_rates() -> dict[str, float]:
+    """Fixed USD-per-unit rates set by the super admin (no live FX). USD is 1."""
+    stored = await db_client.get_billing_setting(FX_KEY) or {}
+    rates = {
+        str(k).upper(): float(v)
+        for k, v in stored.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    }
+    rates["USD"] = 1.0
+    return rates
+
+
 async def finance_summary(months: int, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     start = month_start(now, months - 1)
@@ -254,14 +269,27 @@ async def finance_summary(months: int, now: datetime | None = None) -> dict[str,
     unrecorded_runs = 0
     previous = {"revenue": 0.0, "cost": 0.0}
 
+    fx = await load_fx_rates()
+    native: dict[str, dict[str, float]] = defaultdict(lambda: {"revenue": 0.0, "usd": 0.0, "sales": 0})
+    unconverted: set[str] = set()
+
     for sale in await db_client.finance_sales(previous_start):
-        amount = sale["amount_cents"] / 100
+        currency = (sale.get("currency") or "USD").upper()
+        major = sale["amount_cents"] / 100
+        rate = fx.get(currency)
+        if rate is None:
+            unconverted.add(currency)
+        amount = major * (rate or 0.0)  # no rate: kept out of the USD total, never guessed
         if sale["paid_at"] < start:
             previous["revenue"] += amount
             continue
         bucket = monthly.get(_month_key(sale["paid_at"]))
         if bucket is None:
             continue
+        row = native[currency]
+        row["revenue"] += major
+        row["usd"] += amount
+        row["sales"] += 1
         bucket["revenue"] += amount
         organizations[sale["organization_id"]]["revenue"] += amount
         by_plan[sale["plan_name"]]["revenue"] += amount
@@ -305,6 +333,19 @@ async def finance_summary(months: int, now: datetime | None = None) -> dict[str,
             "cost_change_percent": _change(cost, previous["cost"]),
             "sales": int(sum(p["sales"] for p in by_plan.values())),
         },
+        # Revenue above is USD-normalised with the fixed `billing.fx_rates`
+        # table; this is what was actually charged, per currency.
+        "revenue_by_currency": [
+            {
+                "currency": cur,
+                "revenue": _money(v["revenue"]),
+                "revenue_usd": _money(v["usd"]),
+                "sales": int(v["sales"]),
+                "rate_to_usd": fx.get(cur),
+            }
+            for cur, v in sorted(native.items(), key=lambda i: -i[1]["usd"])
+        ],
+        "unconverted_currencies": sorted(unconverted),
         "minutes": {key: round(value, 1) for key, value in minutes.items()},
         "monthly": [
             {

@@ -124,7 +124,7 @@ class HttpApiConfig(BaseModel):
     preset_parameters: list[PresetToolParameter] | None = Field(
         default=None,
         description=(
-            "Parameters injected by Voice42 from fixed values or workflow context "
+            "Parameters injected by 42Voice from fixed values or workflow context "
             "templates."
         ),
     )
@@ -214,7 +214,7 @@ class HttpTransferResolverConfig(BaseModel):
     )
     wait_message: str | None = Field(
         default=None,
-        description="Optional short message played while Voice42 resolves routing.",
+        description="Optional short message played while 42Voice resolves routing.",
     )
     parameters: list[ToolParameter] | None = Field(
         default=None,
@@ -223,7 +223,7 @@ class HttpTransferResolverConfig(BaseModel):
     preset_parameters: list[PresetToolParameter] | None = Field(
         default=None,
         description=(
-            "Parameters injected by Voice42 from fixed values or workflow context "
+            "Parameters injected by 42Voice from fixed values or workflow context "
             "templates."
         ),
     )
@@ -400,7 +400,7 @@ class TransferCallConfig(BaseModel):
         max_length=MAX_TRANSFER_CALL_DISPOSITION_LENGTH,
         description=(
             "Optional disposition to record after a successful transfer. When "
-            "omitted, Voice42 records its provider-specific transfer default."
+            "omitted, 42Voice records its provider-specific transfer default."
         ),
     )
     parameters: list[ToolParameter] | None = Field(
@@ -546,7 +546,7 @@ class TransferAgentConfig(BaseModel):
 
     workflow_id: int = Field(
         description=(
-            "Id of the Voice42 agent to transfer to. Must be in the same "
+            "Id of the 42Voice agent to transfer to. Must be in the same "
             "organization, and must not be a speech-to-speech agent."
         ),
         json_schema_extra=_llm_hint(

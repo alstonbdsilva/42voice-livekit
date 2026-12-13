@@ -119,7 +119,7 @@ def test_generate_inbound_call_report():
 
     # Verify HTML contains redirect button and links
     assert "/workflow/42/run/101" in html_body
-    assert "View This Conversation in Voice42" in html_body
+    assert "View This Conversation in 42Voice" in html_body
     assert "Caller (From):" in html_body
     assert "+15551234567" in html_body
     assert "Password Reset" in html_body

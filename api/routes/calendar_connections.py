@@ -26,6 +26,7 @@ from api.constants import (
 from api.db import db_client
 from api.db.models import UserModel
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.calendar import google_calendar as gcal
 from api.services.calendar import microsoft_calendar as mscal
 from api.services.calendar.sync import get_calendar_handle, run_connection_test
@@ -262,7 +263,7 @@ async def google_status(user: UserModel = Depends(get_user)) -> GoogleConnection
     return GoogleConnectionStatus(**await _status(_google(), user))
 
 
-@router.post("/google/connect", response_model=GoogleConnectResponse)
+@router.post("/google/connect", response_model=GoogleConnectResponse, dependencies=[Depends(require_billing_write)])
 async def google_connect(user: UserModel = Depends(get_user)) -> GoogleConnectResponse:
     """Return the Google consent URL for the signed-in user."""
     return await _connect(_google(), user)
@@ -282,7 +283,7 @@ async def google_calendars(user: UserModel = Depends(get_user)):
     return await _calendars(_google(), user)
 
 
-@router.put("/google/calendar", response_model=GoogleConnectionStatus)
+@router.put("/google/calendar", response_model=GoogleConnectionStatus, dependencies=[Depends(require_billing_write)])
 async def google_select_calendar(
     request: SelectCalendarRequest, user: UserModel = Depends(get_user)
 ):
@@ -311,7 +312,7 @@ async def microsoft_status(
     return MicrosoftConnectionStatus(**await _status(_microsoft(), user))
 
 
-@router.post("/microsoft/connect", response_model=GoogleConnectResponse)
+@router.post("/microsoft/connect", response_model=GoogleConnectResponse, dependencies=[Depends(require_billing_write)])
 async def microsoft_connect(
     user: UserModel = Depends(get_user),
 ) -> GoogleConnectResponse:
@@ -333,7 +334,7 @@ async def microsoft_calendars(user: UserModel = Depends(get_user)):
     return await _calendars(_microsoft(), user)
 
 
-@router.put("/microsoft/calendar", response_model=MicrosoftConnectionStatus)
+@router.put("/microsoft/calendar", response_model=MicrosoftConnectionStatus, dependencies=[Depends(require_billing_write)])
 async def microsoft_select_calendar(
     request: SelectCalendarRequest, user: UserModel = Depends(get_user)
 ):

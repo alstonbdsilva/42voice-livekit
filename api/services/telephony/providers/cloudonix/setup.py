@@ -42,7 +42,7 @@ def resolve_setup_checklist(
                 "SIP domain provisioned" if managed else "Cloudonix credentials saved"
             ),
             description=(
-                "Voice42 provisioned a Cloudonix SIP domain for this "
+                "42Voice provisioned a Cloudonix SIP domain for this "
                 "organization. Its inbound hostname and outbound origin IP "
                 "are listed under SIP connectivity below — you will need "
                 "them when configuring your carrier."
@@ -59,10 +59,10 @@ def resolve_setup_checklist(
             description=(
                 "Under Outbound trunks, add a trunk pointing at your SIP "
                 "carrier or PBX and allow its origin IP on your side. "
-                "Without one Voice42 has nowhere to send outbound calls."
+                "Without one 42Voice has nowhere to send outbound calls."
                 if managed
                 else "Optional: add a trunk under Outbound trunks to pin "
-                "Voice42's calls to one route. Without it Cloudonix picks "
+                "42Voice's calls to one route. Without it Cloudonix picks "
                 "among the active trunks on your domain."
             ),
             complete=state.enabled_trunk_count > 0,
@@ -91,11 +91,11 @@ def resolve_setup_checklist(
         steps.append(
             SetupStep(
                 key="trunk_assignment",
-                title="Tell Voice42 which trunk each number dials out on",
+                title="Tell 42Voice which trunk each number dials out on",
                 description=(
                     "This configuration has more than one trunk, so a number's "
                     "carrier is no longer obvious. Assign each phone number to "
-                    "the trunk whose carrier authorised it — otherwise Voice42 "
+                    "the trunk whose carrier authorised it — otherwise 42Voice "
                     "cannot pin the call and Cloudonix picks among your active "
                     "trunks."
                 ),

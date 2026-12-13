@@ -21,8 +21,10 @@ from api.schemas.workflow_recording import (
 )
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.storage import storage_fs
+from api.services.storage_keys import require_key_under_prefix
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -62,6 +64,7 @@ def _build_response(rec) -> RecordingResponseSchema:
     "/upload-url",
     response_model=BatchRecordingUploadResponseSchema,
     summary="Get presigned URLs for recording uploads",
+    dependencies=[Depends(require_billing_write)],
 )
 async def get_upload_urls(
     request: BatchRecordingUploadRequestSchema,
@@ -122,6 +125,7 @@ async def get_upload_urls(
     "/",
     response_model=BatchRecordingCreateResponseSchema,
     summary="Create recording records after upload",
+    dependencies=[Depends(require_billing_write)],
 )
 async def create_recordings(
     request: BatchRecordingCreateRequestSchema,
@@ -133,6 +137,10 @@ async def create_recordings(
         results = []
 
         for rec_req in request.recordings:
+            require_key_under_prefix(
+                rec_req.storage_key,
+                f"recordings/{user.selected_organization_id}/{rec_req.recording_id}/",
+            )
             recording = await db_client.create_recording(
                 recording_id=rec_req.recording_id,
                 organization_id=user.selected_organization_id,
@@ -245,6 +253,7 @@ async def delete_recording(
     "/{id}",
     response_model=RecordingResponseSchema,
     summary="Update a recording's Recording ID",
+    dependencies=[Depends(require_billing_write)],
 )
 async def update_recording(
     id: int,

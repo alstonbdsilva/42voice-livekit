@@ -79,3 +79,24 @@ def test_stack_mode_keeps_current_user_route_available(monkeypatch):
         "organization_id": 42,
         "provider_id": "stack-user-1",
     }
+
+
+# Signup now emails a code first; the signup -> verify tests (normal_user in a
+# customer org, role in the body ignored) live in test_auth_otp_oauth.py.
+
+
+def test_fresh_signup_user_gets_403_from_admin_route(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from api.routes.superuser import router as superuser_router
+
+    new_user = SimpleNamespace(role="normal_user", is_superuser=False)
+    monkeypatch.setattr(auth_depends, "get_user", AsyncMock(return_value=new_user))
+    app = FastAPI()
+    app.include_router(superuser_router)
+
+    response = TestClient(app).get(
+        "/superuser/users", headers={"Authorization": "Bearer x"}
+    )
+
+    assert response.status_code == 403

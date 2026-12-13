@@ -20,6 +20,7 @@ from api.services.campaign.errors import (
     CampaignRateLimitTimeout,
     ConcurrentSlotAcquisitionError,
 )
+from api.services.plans.wallet import release_run_reservation
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
@@ -31,6 +32,17 @@ if TYPE_CHECKING:
     # chain and create a circular import. Runtime calls below lazy-import the
     # factory helpers inside methods instead.
     from api.services.telephony.base import TelephonyProvider
+
+
+BILLING_REFUSAL_CODES = {"plan_required", "trial_expired", "minutes_exhausted"}
+
+
+class CampaignBillingPause(Exception):
+    """The org cannot start calls (no plan or minutes): pause, don't fail contacts."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
 
 
 class CampaignCallDispatcher:
@@ -117,6 +129,11 @@ class CampaignCallDispatcher:
                 except (ConcurrentSlotAcquisitionError, CampaignRateLimitTimeout):
                     # Capacity contention is temporary, not a failed contact.
                     return
+                except CampaignBillingPause as pause:
+                    # The contact stays queued (returned in `finally`); the campaign
+                    # pauses until the org tops up and a user resumes it.
+                    await self._pause_for_billing(campaign, pause)
+                    return
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -149,6 +166,17 @@ class CampaignCallDispatcher:
                 reason="batch_finished",
             )
         return len(processed_run_ids)
+
+    async def _pause_for_billing(self, campaign, pause: CampaignBillingPause) -> None:
+        await db_client.update_campaign(campaign_id=campaign.id, state="paused")
+        await db_client.append_campaign_log(
+            campaign_id=campaign.id,
+            level="warning",
+            event="billing_paused",
+            message=f"Paused: {pause}",
+            details={"code": pause.code},
+        )
+        logger.warning(f"Campaign {campaign.id} paused for billing: {pause.code}")
 
     @staticmethod
     async def _await_cleanup(operation):
@@ -254,6 +282,10 @@ class CampaignCallDispatcher:
                 workflow_run_id=workflow_run.id,
             )
             if not quota.has_quota:
+                if quota.error_code in BILLING_REFUSAL_CODES:
+                    raise CampaignBillingPause(
+                        quota.error_code, quota.error_message or "Out of minutes"
+                    )
                 raise ValueError(quota.error_message or "Quota exceeded")
 
             backend_endpoint, _ = await get_backend_endpoints()
@@ -388,7 +420,12 @@ class CampaignCallDispatcher:
                     },
                 )
                 if isinstance(
-                    error, (asyncio.CancelledError, CampaignRateLimitTimeout)
+                    error,
+                    (
+                        asyncio.CancelledError,
+                        CampaignRateLimitTimeout,
+                        CampaignBillingPause,
+                    ),
                 ):
                     # This task owns the row and has not contacted the provider.
                     await db_client.update_queued_run(
@@ -406,6 +443,10 @@ class CampaignCallDispatcher:
             # Also release the raw slot if cancellation interrupted mapping it.
             try:
                 if workflow_run:
+                    # Not dialed: give back the minutes held at the gate.
+                    await release_run_reservation(
+                        campaign.organization_id, workflow_run.id
+                    )
                     await call_concurrency.release_workflow_run_slot(workflow_run.id)
             finally:
                 await call_concurrency.release_slot(slot)

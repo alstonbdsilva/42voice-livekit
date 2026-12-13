@@ -7,6 +7,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.db.models import EmbedSessionModel, EmbedTokenModel
+from api.services.auth.depends import ActingInOrganization
 from api.services.quota_service import QuotaCheckResult, authorize_workflow_run_start
 
 
@@ -121,14 +122,37 @@ async def resolve_embed_session(
     return embed_session, embed_token
 
 
+async def load_embed_actor(embed_token: EmbedTokenModel):
+    """Embed token creator; a partner admin who built the embed while acting as a
+    client is wrapped as acting in that client org (not a member, billing stays on it)."""
+    from api.enums import UserRole
+
+    creator = await db_client.get_user_by_id(embed_token.created_by)
+    if creator is None or getattr(creator, "role", None) != UserRole.PARTNER_ADMIN.value:
+        return creator
+    org = await db_client.get_organization_by_id(embed_token.organization_id)
+    if (
+        org is None
+        or org.partner_org_id is None
+        or org.partner_org_id != creator.selected_organization_id
+    ):
+        return creator
+    acting = ActingInOrganization(creator, org.id)
+    acting.acting_partner_org_id = org.partner_org_id
+    acting.is_acting = True
+    return acting
+
+
 async def authorize_embed_workflow_run_start(
     *, embed_token: EmbedTokenModel, workflow_run_id: int
 ) -> QuotaCheckResult:
     """Authorize an embed run using the token creator as the scoped actor."""
-    actor_user = await db_client.get_user_by_id(embed_token.created_by)
+    actor_user = await load_embed_actor(embed_token)
     return await authorize_workflow_run_start(
         workflow_id=embed_token.workflow_id,
         organization_id=embed_token.organization_id,
         workflow_run_id=workflow_run_id,
         actor_user=actor_user,
+        reserve=False,  # text chat is settled on completion, not held
+        require_minutes=True,
     )

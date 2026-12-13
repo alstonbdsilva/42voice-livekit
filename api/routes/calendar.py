@@ -18,7 +18,7 @@ from api.services.calendar.sync import (
 from api.services.dashboard.scope import (
     DashboardScope,
     DashboardScopeError,
-    resolve_dashboard_scope,
+    get_dashboard_scope,
 )
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
@@ -97,9 +97,9 @@ def _to_response(apt: AppointmentModel) -> AppointmentResponse:
     )
 
 
-def _scope_for(user: UserModel) -> DashboardScope:
+async def _scope_for(user: UserModel) -> DashboardScope:
     try:
-        return resolve_dashboard_scope(user)
+        return await get_dashboard_scope(user)
     except DashboardScopeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -108,14 +108,18 @@ def _can_access(apt: AppointmentModel, scope: DashboardScope) -> bool:
     """Super admins see everything; partners their organization; clients their own."""
     if scope.role == "superadmin":
         return True
-    if scope.role == "partner":
-        return apt.organization_id == scope.organization_id
+    if scope.role == "partner" or scope.user_id is None:
+        # A client with no user filter is one in its own org: whole org (D15).
+        return (
+            scope.organization_id is not None
+            and apt.organization_id == scope.organization_id
+        )
     return apt.user_id == scope.user_id
 
 
 async def _get_accessible(appointment_uuid: str, user: UserModel) -> AppointmentModel:
     """Fetch an appointment the user may touch; 404 (not 403) otherwise."""
-    scope = _scope_for(user)
+    scope = await _scope_for(user)
     apt = await db_client.get_appointment_by_uuid(appointment_uuid)
     if not apt or not _can_access(apt, scope):
         raise HTTPException(
@@ -132,7 +136,7 @@ async def list_calendar_appointments(
     user: UserModel = Depends(get_user),
 ) -> List[AppointmentResponse]:
     """List the signed-in user's appointments (scoped by role)."""
-    scope = _scope_for(user)
+    scope = await _scope_for(user)
     appointments = await db_client.list_appointments(
         date=date,
         status=status,

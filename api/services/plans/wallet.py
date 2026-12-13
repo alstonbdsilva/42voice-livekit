@@ -11,6 +11,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import WorkflowRunMode
+from api.services.billing.flags import ledger_reads_enabled
 
 PLAN_MINUTES_EXHAUSTED_MESSAGE = (
     "You have used all the minutes in your plan, or your plan has expired. "
@@ -20,6 +21,32 @@ PLAN_REQUIRED_MESSAGE = (
     "You need a plan before you can make calls. "
     "Please buy one from the Plans page."
 )
+
+
+TRIAL_EXPIRED_MESSAGE = (
+    "Your free trial has ended. Please choose a plan from the Billing page to keep calling."
+)
+LEDGER_REFUSAL_MESSAGES = {
+    "plan_required": PLAN_REQUIRED_MESSAGE,
+    "trial_expired": TRIAL_EXPIRED_MESSAGE,
+    "minutes_exhausted": PLAN_MINUTES_EXHAUSTED_MESSAGE,
+    "run_already_settled": "This call has already finished and cannot be started again.",
+}
+DEFAULT_HOLD_MINUTES = 5.0
+
+
+async def get_wallet(organization_id: int) -> dict[str, Any]:
+    """Wallet in the shape `db_client.get_wallet` returns: from the ledger when
+    the `ledger_reads` flag is on, else the old plan tables."""
+    if not await ledger_reads_enabled():
+        return await db_client.get_wallet(organization_id)
+    state = await db_client.get_billing_state(organization_id)
+    return {
+        "has_purchased": bool(state["has_paid"]),
+        "minutes_remaining": float(state["minutes_remaining"]),
+        "next_expiry": state["next_expiry"],
+        "active_purchases": [],  # per-purchase rows do not exist in the ledger
+    }
 
 
 def is_unlimited_user(user: Any) -> bool:
@@ -54,6 +81,50 @@ async def plan_minutes_block_reason(
     if wallet["has_purchased"]:
         return PLAN_MINUTES_EXHAUSTED_MESSAGE
     return PLAN_REQUIRED_MESSAGE
+
+
+def hold_minutes_for(workflow_configurations: Any) -> float:
+    """Reservation size: the workflow's max call duration (seconds) in minutes."""
+    seconds = (workflow_configurations or {}).get("max_call_duration")
+    return seconds / 60.0 if isinstance(seconds, (int, float)) and seconds > 0 else DEFAULT_HOLD_MINUTES
+
+
+async def ledger_start_block(
+    organization_id: int,
+    *,
+    workflow_run_id: int | None,
+    hold_minutes: float = DEFAULT_HOLD_MINUTES,
+    unlimited: bool = False,
+) -> tuple[str, str] | None:
+    """Ledger gate (billing-design 2.4): reserve minutes for the run.
+
+    Returns (code, message) when the run is refused, None when allowed. Fails
+    closed: a ledger read/write error refuses with `quota_check_failed`.
+    """
+    if unlimited:
+        return None
+    try:
+        res = await db_client.reserve_minutes(
+            organization_id, workflow_run_id, hold_minutes
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed, never open
+        logger.error("Ledger reserve failed for org {}: {}", organization_id, exc)
+        return "quota_check_failed", "Could not verify your minutes. Please try again."
+    if res["ok"]:
+        return None
+    code = res["reason"]
+    return code, LEDGER_REFUSAL_MESSAGES.get(code, PLAN_MINUTES_EXHAUSTED_MESSAGE)
+
+
+async def release_run_reservation(organization_id: int, workflow_run_id: int) -> None:
+    """Best-effort release (ledger flag on only); an unreleased hold expires on
+    its own (hold + 10 min)."""
+    try:
+        if not await ledger_reads_enabled():
+            return
+        await db_client.release_reservation(organization_id, workflow_run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Reservation release failed for run {}: {}", workflow_run_id, exc)
 
 
 def _blocked_channel(run: Any) -> str:
@@ -99,23 +170,44 @@ async def record_blocked_call(
 
 
 async def deduct_completed_run(workflow_run_id: int) -> None:
-    """Take a finished call's minutes from the organization's plans."""
+    """Take a finished call's minutes from the organization's plans.
+
+    With the ledger flag on, a failure is raised so the caller can retry: the
+    settle is idempotent per run and swallowing it would lose revenue.
+    """
+    ledger_on = await ledger_reads_enabled()
     try:
         run = await db_client.get_workflow_run_by_id(workflow_run_id)
-        if run is None or getattr(run, "mode", None) == WorkflowRunMode.TEXTCHAT.value:
-            return
         organization_id = getattr(getattr(run, "workflow", None), "organization_id", None)
+        # Text chats are charged like calls: their elapsed session time is
+        # recorded in usage_info["call_duration_seconds"] on completion.
+        if run is None:
+            if ledger_on and organization_id is not None:
+                await db_client.release_reservation(organization_id, workflow_run_id)
+            return
         if organization_id is None:
             return
         # A super admin's own agents never spend plan minutes, even when clients
         # of the same organization have bought some.
         if is_unlimited_user(getattr(run.workflow, "user", None)):
+            if ledger_on:
+                await db_client.release_reservation(organization_id, workflow_run_id)
+            return
+        usage = getattr(run, "usage_info", None) or {}
+        seconds = float(usage.get("call_duration_seconds") or 0)
+        if ledger_on:
+            # Zero seconds releases the hold; idempotent per run.
+            res = await db_client.settle_usage(
+                organization_id, workflow_run_id, round(seconds / 60.0, 3)
+            )
+            logger.info("Ledger settle for run {}: {}", workflow_run_id, res)
+            from api.tasks.billing_topup import enqueue_auto_topup  # lazy: avoids an import cycle
+
+            await enqueue_auto_topup(organization_id)  # after the settle committed
             return
         wallet = await db_client.get_wallet(organization_id)
         if not wallet["has_purchased"]:
             return
-        usage = getattr(run, "usage_info", None) or {}
-        seconds = float(usage.get("call_duration_seconds") or 0)
         if seconds <= 0:
             return
         taken = await db_client.deduct_usage(
@@ -127,5 +219,7 @@ async def deduct_completed_run(workflow_run_id: int) -> None:
             taken,
             organization_id,
         )
-    except Exception as exc:  # noqa: BLE001 - billing must not break call wrap-up
+    except Exception as exc:  # noqa: BLE001 - old path must not break call wrap-up
+        if ledger_on:
+            raise
         logger.error("Plan minutes deduction failed for run {}: {}", workflow_run_id, exc)

@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field, field_validator
 from api.db import db_client
 from api.db.folder_client import FolderNameConflictError
 from api.db.models import UserModel
-from api.enums import UserRole
 from api.services.auth.depends import get_user
+from api.services.auth.scope import user_id_scope
+from api.services.billing.access import require_billing_write
 
 router = APIRouter(prefix="/folder")
 
@@ -39,10 +40,11 @@ async def list_folders(
     user: UserModel = Depends(get_user),
 ) -> list[FolderResponse]:
     """List all folders in the authenticated user's organization."""
-    if not user.is_superuser and getattr(user, "role", None) == UserRole.NORMAL_USER.value:
+    own_user_id = await user_id_scope(user)
+    if own_user_id is not None:
         folders = await db_client.list_folders_for_user(
             organization_id=user.selected_organization_id,
-            user_id=user.id,
+            user_id=own_user_id,
         )
     else:
         folders = await db_client.list_folders(
@@ -53,7 +55,7 @@ async def list_folders(
     ]
 
 
-@router.post("/")
+@router.post("/", dependencies=[Depends(require_billing_write)])
 async def create_folder(
     request: CreateFolderRequest,
     user: UserModel = Depends(get_user),
@@ -69,7 +71,7 @@ async def create_folder(
     return FolderResponse(id=folder.id, name=folder.name, created_at=folder.created_at)
 
 
-@router.put("/{folder_id}")
+@router.put("/{folder_id}", dependencies=[Depends(require_billing_write)])
 async def rename_folder(
     folder_id: int,
     request: UpdateFolderRequest,

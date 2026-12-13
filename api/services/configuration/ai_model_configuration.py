@@ -85,23 +85,9 @@ def _has_model_services(configuration: EffectiveAIModelConfiguration) -> bool:
 async def _get_superadmin_organization_id() -> int | None:
     """Find the organization ID of the platform superadmin."""
     try:
-        from sqlalchemy import select
-        from api.db.models import UserModel
-        from api.enums import UserRole
-
-        async with db_client.async_session() as session:
-            stmt = (
-                select(UserModel.selected_organization_id)
-                .where(
-                    (UserModel.is_superuser == True)  # noqa: E712
-                    | (UserModel.role == UserRole.SUPERADMIN.value)
-                )
-                .order_by(UserModel.id.asc())
-                .limit(1)
-            )
-            admin_org_id = (await session.execute(stmt)).scalar_one_or_none()
-            if admin_org_id is not None:
-                return admin_org_id
+        admin_org_id = await db_client.get_superadmin_selected_organization_id()
+        if admin_org_id is not None:
+            return admin_org_id
     except Exception as exc:
         logger.warning(f"[ai-config] could not determine superadmin organization: {exc}")
     return 1
@@ -621,6 +607,8 @@ def convert_legacy_ai_model_configuration_to_v2(
 
 def voice42_embeddings_base_url() -> str:
     # AsyncOpenAI appends "/embeddings"; MPS exposes that under /api/v1/llm.
+    if not MPS_API_URL:
+        raise ValueError("Managed 42Voice embeddings are unavailable: MPS_API_URL is not set.")
     return f"{MPS_API_URL}/api/v1/llm"
 
 

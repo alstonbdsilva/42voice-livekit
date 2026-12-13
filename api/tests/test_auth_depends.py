@@ -104,6 +104,9 @@ async def test_get_user_bootstraps_new_org(monkeypatch):
     assert result is user
     assert result.selected_organization_id == 42
     bootstrap.assert_awaited_once_with(42, created_by="stack-user-1")
+    auth_depends.db_client.get_or_create_organization_by_provider_id.assert_awaited_once_with(
+        org_provider_id="team-1", user_id=7, org_type="customer"
+    )
 
     assert len(group_calls) == 1
     group_args, group_kwargs = group_calls[0]
@@ -244,6 +247,9 @@ def _patch_oss_auth_dependencies(monkeypatch, *, user, bootstrap):
         "get_user_by_id",
         AsyncMock(return_value=user),
     )
+    monkeypatch.setattr(
+        auth_depends.db_client, "get_organization_by_id", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(auth_depends, "ensure_organization_bootstrapped", bootstrap)
 
 
@@ -255,7 +261,9 @@ async def test_oss_auth_bootstraps_existing_organization(monkeypatch):
     adding managed SIP has no signup left to run. Bootstrap has to be reachable
     from an ordinary authenticated request or those orgs never get provisioned.
     """
-    user = SimpleNamespace(id=7, provider_id="oss-user-1", selected_organization_id=42)
+    user = SimpleNamespace(
+        id=7, provider_id="oss-user-1", selected_organization_id=42, is_superuser=False
+    )
     bootstrap = AsyncMock(return_value=True)
 
     _patch_oss_auth_dependencies(monkeypatch, user=user, bootstrap=bootstrap)
@@ -273,7 +281,9 @@ async def test_oss_auth_does_not_mask_bootstrap_error_as_invalid_token(monkeypat
     The token decoded fine; telling the user to log in again would send them
     chasing an auth problem they do not have.
     """
-    user = SimpleNamespace(id=7, provider_id="oss-user-1", selected_organization_id=42)
+    user = SimpleNamespace(
+        id=7, provider_id="oss-user-1", selected_organization_id=42, is_superuser=False
+    )
     bootstrap = AsyncMock(side_effect=RuntimeError("database unavailable"))
 
     _patch_oss_auth_dependencies(monkeypatch, user=user, bootstrap=bootstrap)
@@ -285,7 +295,7 @@ async def test_oss_auth_does_not_mask_bootstrap_error_as_invalid_token(monkeypat
 @pytest.mark.asyncio
 async def test_oss_auth_skips_bootstrap_without_organization(monkeypatch):
     user = SimpleNamespace(
-        id=7, provider_id="oss-user-1", selected_organization_id=None
+        id=7, provider_id="oss-user-1", selected_organization_id=None, is_superuser=False
     )
     bootstrap = AsyncMock(return_value=True)
 

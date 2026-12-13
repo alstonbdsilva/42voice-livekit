@@ -88,9 +88,10 @@ async def test_sweep_enqueues_inactive_sessions(monkeypatch):
     first_completion = enqueue_completion.await_args_list[0].kwargs
     assert first_completion["run_id"] == 10
     assert first_completion["expected_revision"] == 2
-    assert first_completion["completed_at"] == last_activity_at + timedelta(minutes=30)
+    # Completion is stamped at the last activity so the idle wait is not billed.
+    assert first_completion["completed_at"] == last_activity_at
     second_completion = enqueue_completion.await_args_list[1].kwargs
-    assert second_completion["completed_at"] == last_activity_at + timedelta(minutes=45)
+    assert second_completion["completed_at"] == last_activity_at
 
 
 @pytest.mark.asyncio

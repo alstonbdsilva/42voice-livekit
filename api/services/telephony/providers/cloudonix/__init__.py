@@ -731,7 +731,7 @@ _UI_METADATA = ProviderUIMetadata(
             type="text",
             description=(
                 "Your Cloudonix domain (for example, acme.cloudonix.net). "
-                "Voice42 fetches and stores its UUID automatically."
+                "42Voice fetches and stores its UUID automatically."
             ),
         ),
         ProviderUIField(

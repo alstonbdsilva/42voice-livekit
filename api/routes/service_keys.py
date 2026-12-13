@@ -11,6 +11,7 @@ from api.schemas.service_key import (
     ServiceKeyResponse,
 )
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.mps_service_key_client import mps_service_key_client
 
 router = APIRouter()
@@ -45,7 +46,7 @@ async def get_service_keys(
         raise HTTPException(status_code=500, detail="Failed to retrieve service keys")
 
 
-@router.post("/user/service-keys", response_model=CreateServiceKeyResponse)
+@router.post("/user/service-keys", response_model=CreateServiceKeyResponse, dependencies=[Depends(require_billing_write)])
 async def create_service_key(
     request: CreateServiceKeyRequest,
     user: UserModel = Depends(get_user),
@@ -122,7 +123,7 @@ async def archive_service_key(
         )
 
 
-@router.put("/user/service-keys/{service_key_id}/reactivate")
+@router.put("/user/service-keys/{service_key_id}/reactivate", dependencies=[Depends(require_billing_write)])
 async def reactivate_service_key(
     service_key_id: str,  # Changed from int to str since MPS uses string IDs
     user: UserModel = Depends(get_user),  # Kept for consistency but not used

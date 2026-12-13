@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from api.services.storage_keys import ambient_noise_config_for_org
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported
@@ -387,8 +388,9 @@ async def _run_pipeline_telephony_impl(
 
     ambient_noise_config = None
     if workflow.workflow_configurations:
-        ambient_noise_config = workflow.workflow_configurations.get(
-            "ambient_noise_configuration"
+        ambient_noise_config = ambient_noise_config_for_org(
+            workflow.workflow_configurations.get("ambient_noise_configuration"),
+            workflow.organization_id,
         )
 
     # The telephony config id is stamped on the workflow run when it's created
@@ -522,9 +524,10 @@ async def _run_pipeline_smallwebrtc_impl(
     ambient_noise_config = None
     if workflow and workflow.workflow_configurations:
         if "ambient_noise_configuration" in workflow.workflow_configurations:
-            ambient_noise_config = workflow.workflow_configurations[
-                "ambient_noise_configuration"
-            ]
+            ambient_noise_config = ambient_noise_config_for_org(
+                workflow.workflow_configurations["ambient_noise_configuration"],
+                workflow.organization_id,
+            )
 
     # Create audio configuration for WebRTC
     audio_config = create_audio_config(WorkflowRunMode.SMALLWEBRTC.value)

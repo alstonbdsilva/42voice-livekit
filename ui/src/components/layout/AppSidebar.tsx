@@ -8,6 +8,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Coins,
   FileText,
   Home,
   Landmark,
@@ -16,6 +17,8 @@ import {
   MessageSquare,
   Package,
   Phone,
+  Receipt,
+  Terminal,
   UserRound,
   Workflow,
   Wrench,
@@ -52,6 +55,8 @@ type SidebarNavItem = {
   showsTelephonyWarning?: boolean;
   /** Hidden for everyone except Super Admins. */
   superAdminOnly?: boolean;
+  /** Hidden for everyone except platform developers. */
+  developerOnly?: boolean;
 };
 
 type SidebarNavSection = {
@@ -147,6 +152,24 @@ const NAV_SECTIONS: SidebarNavSection[] = [
         title: "Plans & Pricing",
         url: "/superadmin/plans",
         icon: Package,
+      },
+      {
+        // Billing operations: plans per currency, regions, trial, flags, cutover, org billing, webhooks.
+        title: "Billing Admin",
+        url: "/superadmin/billing",
+        icon: Receipt,
+      },
+      {
+        title: "Commission",
+        url: "/superadmin/commission",
+        icon: Coins,
+      },
+      {
+        // Platform developers only: admins, maintenance, audit log, app logs.
+        title: "Developer Console",
+        url: "/developer",
+        icon: Terminal,
+        developerOnly: true,
       },
     ],
   },
@@ -281,16 +304,20 @@ export function AppSidebar() {
         {(() => {
           const localUser = user as LocalUser | undefined;
           const isSuperAdmin = Boolean(localUser?.is_superuser || localUser?.role === "superadmin");
+          const isDeveloper = Boolean(localUser?.is_developer);
           const isPartner = Boolean(localUser?.role === "partner_admin" || localUser?.role === "partner");
 
           const sections: SidebarNavSection[] = NAV_SECTIONS.map((section) => {
             if (section.label === "Admin & Partners") {
               if (isSuperAdmin) {
-                return section;
+                return { ...section, items: section.items.filter((item) => !item.developerOnly || isDeveloper) };
               } else if (isPartner) {
                 return {
                   ...section,
-                  items: section.items.filter((item) => item.url === "/superadmin/users"),
+                  items: [
+                    { title: "Clients", url: "/partner/clients", icon: UserRound },
+                    { title: "Commission", url: "/partner/commission", icon: Coins },
+                  ],
                 };
               } else {
                 return { ...section, items: [] };

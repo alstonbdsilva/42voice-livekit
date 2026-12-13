@@ -57,6 +57,7 @@ from api.services.auth.depends import (
     get_user,
     get_user_with_selected_organization,
 )
+from api.services.billing.access import require_billing_write
 from api.services.configuration.ai_model_configuration import (
     check_for_masked_keys_in_ai_model_configuration_v2,
     compile_ai_model_configuration_v2,
@@ -455,6 +456,7 @@ async def get_model_configuration_pricing(
 @router.put(
     "/model-configurations/v2",
     response_model=OrganizationAIModelConfigurationResponse,
+    dependencies=[Depends(require_billing_write)],
 )
 async def save_model_configuration_v2(
     request: OrganizationAIModelConfigurationV2,
@@ -517,6 +519,7 @@ async def preview_model_configuration_v2_migration(
 @router.post(
     "/model-configurations/v2/migrate",
     response_model=OrganizationAIModelConfigurationResponse,
+    dependencies=[Depends(require_billing_write)],
 )
 async def migrate_model_configuration_v2(
     force: bool = Query(default=False),
@@ -893,7 +896,7 @@ async def list_telephony_configurations(user: UserModel = Depends(get_user)):
     return TelephonyConfigurationListResponse(configurations=items)
 
 
-@router.post("/telephony-configs", response_model=TelephonyConfigurationDetail)
+@router.post("/telephony-configs", response_model=TelephonyConfigurationDetail, dependencies=[Depends(require_billing_write)])
 async def create_telephony_configuration(
     request: TelephonyConfigurationCreateRequest,
     user: UserModel = Depends(get_user),
@@ -958,7 +961,8 @@ async def get_telephony_configuration_by_id(
 
 
 @router.put(
-    "/telephony-configs/{config_id}", response_model=TelephonyConfigurationDetail
+    "/telephony-configs/{config_id}", response_model=TelephonyConfigurationDetail,
+    dependencies=[Depends(require_billing_write)],
 )
 async def update_telephony_configuration(
     config_id: int,
@@ -1038,6 +1042,7 @@ async def set_default_outbound(config_id: int, user: UserModel = Depends(get_use
 @router.post(
     "/telephony-configs/{config_id}/reactivate",
     response_model=TelephonyConfigurationDetail,
+    dependencies=[Depends(require_billing_write)],
 )
 async def reactivate_telephony_configuration(
     config_id: int, user: UserModel = Depends(get_user)
@@ -1168,7 +1173,7 @@ def _require_trunk_support(provider: str):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Voice42 does not model trunks on {provider} configurations — "
+                f"42Voice does not model trunks on {provider} configurations — "
                 f"calls route through the provider account itself. Numbers on "
                 f"this configuration need no trunk."
             ),
@@ -1216,7 +1221,7 @@ async def list_telephony_trunks(config_id: int, user: UserModel = Depends(get_us
     )
 
 
-@router.post("/telephony-configs/{config_id}/trunks", response_model=TrunkResponse)
+@router.post("/telephony-configs/{config_id}/trunks", response_model=TrunkResponse, dependencies=[Depends(require_billing_write)])
 async def create_telephony_trunk(
     config_id: int,
     request: TrunkCreateRequest,
@@ -1257,7 +1262,8 @@ async def create_telephony_trunk(
 
 
 @router.put(
-    "/telephony-configs/{config_id}/trunks/{trunk_id}", response_model=TrunkResponse
+    "/telephony-configs/{config_id}/trunks/{trunk_id}", response_model=TrunkResponse,
+    dependencies=[Depends(require_billing_write)],
 )
 async def update_telephony_trunk(
     config_id: int,
@@ -1410,6 +1416,7 @@ async def list_phone_numbers(config_id: int, user: UserModel = Depends(get_user)
 @router.post(
     "/telephony-configs/{config_id}/phone-numbers",
     response_model=PhoneNumberResponse,
+    dependencies=[Depends(require_billing_write)],
 )
 async def create_phone_number(
     config_id: int,
@@ -1503,6 +1510,7 @@ async def get_phone_number(
 @router.put(
     "/telephony-configs/{config_id}/phone-numbers/{phone_number_id}",
     response_model=PhoneNumberResponse,
+    dependencies=[Depends(require_billing_write)],
 )
 async def update_phone_number(
     config_id: int,
@@ -1657,7 +1665,7 @@ async def get_langfuse_credentials(user: UserModel = Depends(get_user)):
     )
 
 
-@router.post("/langfuse-credentials")
+@router.post("/langfuse-credentials", dependencies=[Depends(require_billing_write)])
 async def save_langfuse_credentials(
     request: LangfuseCredentialsRequest,
     user: UserModel = Depends(get_user),

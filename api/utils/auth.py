@@ -17,7 +17,26 @@ def verify_password(password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
 
 
+ACCESS_TOKEN_TTL_SECONDS = 900
+
+
+def create_access_token(user_id: int, email: str | None, sid: str) -> str:
+    """15-minute access token bound to a revocable session (``sid``)."""
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(user_id),
+        "email": email,
+        "sid": sid,
+        "typ": "access",
+        "iat": now,
+        "exp": now + timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS),
+    }
+    return jwt.encode(payload, OSS_JWT_SECRET, algorithm="HS256")
+
+
 def create_jwt_token(user_id: int, email: str) -> str:
+    """Legacy stateless 30-day token (no ``sid``). No longer issued at sign-in;
+    kept so tokens already in the wild, and tests, keep their exact shape."""
     payload = {
         "sub": str(user_id),
         "email": email,

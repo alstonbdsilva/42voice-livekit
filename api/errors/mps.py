@@ -1,7 +1,7 @@
 """Errors raised at the Model Proxy Service boundary."""
 
 MPS_UNAVAILABLE_PUBLIC_MESSAGE = (
-    "A Voice42 service is temporarily unavailable. Please try again later."
+    "A 42Voice service is temporarily unavailable. Please try again later."
 )
 
 

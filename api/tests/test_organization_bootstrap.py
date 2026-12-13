@@ -53,8 +53,88 @@ def sip_present(monkeypatch):
 def sip(monkeypatch):
     """Provisioning of managed SIP. Autouse so no test reaches a real provider."""
     mock = AsyncMock(return_value=True)
-    monkeypatch.setattr(bootstrap, "provision_managed_sip_connectivity", mock)
+    monkeypatch.setattr(
+        bootstrap, "provision_managed_sip_connectivity", mock, raising=False
+    )
     return mock
+
+
+@pytest.fixture(autouse=True)
+def platform_default(monkeypatch):
+    """Platform default model configuration; absent by default."""
+    state = SimpleNamespace(
+        global_blob=None,
+        preset=None,
+    )
+    monkeypatch.setattr(
+        bootstrap.platform_client,
+        "get_platform_config_value",
+        AsyncMock(side_effect=lambda *_: state.global_blob),
+    )
+    monkeypatch.setattr(
+        bootstrap.platform_client,
+        "get_default_model_configuration",
+        AsyncMock(side_effect=lambda: state.preset),
+    )
+    return state
+
+
+def _byok_blob(api_key: str) -> dict:
+    return {
+        "mode": "byok",
+        "byok": {
+            "mode": "pipeline",
+            "pipeline": {
+                "llm": {"provider": "openai", "model": "gpt-4o-mini", "api_key": api_key},
+                "stt": {"provider": "deepgram", "model": "nova-2", "language": "en", "api_key": api_key},
+                "tts": {"provider": "cartesia", "voice": "default", "api_key": api_key},
+            },
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_new_org_copies_the_platform_global_default(platform_default):
+    platform_default.global_blob = _byok_blob("platform-key")
+
+    configuration = await bootstrap.provision_voice42_managed_model_configuration(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert configuration.byok.pipeline.llm.api_key == "platform-key"
+    assert configuration.byok.pipeline.stt.api_key == "platform-key"
+    assert configuration.byok.pipeline.tts.api_key == "platform-key"
+
+
+@pytest.mark.asyncio
+async def test_new_org_falls_back_to_the_default_preset(platform_default):
+    platform_default.preset = SimpleNamespace(config=_byok_blob("preset-key"))
+
+    configuration = await bootstrap.provision_voice42_managed_model_configuration(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert configuration.byok.pipeline.llm.api_key == "preset-key"
+
+
+@pytest.mark.asyncio
+async def test_new_org_without_platform_default_keeps_empty_key_fallback():
+    configuration = await bootstrap.provision_voice42_managed_model_configuration(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert configuration.byok.pipeline.llm.api_key == ""
+
+
+@pytest.mark.asyncio
+async def test_invalid_platform_default_keeps_empty_key_fallback(platform_default):
+    platform_default.global_blob = {"mode": "nonsense"}
+
+    configuration = await bootstrap.provision_voice42_managed_model_configuration(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert configuration.byok.pipeline.llm.api_key == ""
 
 
 @pytest.fixture
@@ -152,47 +232,6 @@ async def test_fully_provisioned_org_backfills_the_sentinel(
 
 
 @pytest.mark.asyncio
-async def test_existing_org_gets_owner_scoped_sip_without_minting_a_second_key(
-    config, lease, mps, upsert, sip
-):
-    """The backfill case: model config already exists, SIP does not.
-
-    Re-minting would strand the org's current key and issue a second billable
-    one. SIP is independent and uses the bootstrap owner's identity.
-    """
-    config.return_value = _voice42_config(EXISTING_KEY)
-
-    assert await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    mps.assert_not_awaited()
-    upsert.assert_not_awaited()
-    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
-
-
-@pytest.mark.asyncio
-async def test_new_org_mints_key_and_independently_provisions_sip(
-    config, lease, mps, upsert, sip
-):
-    assert await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    mps.assert_awaited_once()
-    configuration = upsert.await_args.args[1]
-    assert configuration.mode == "voice42"
-    assert configuration.voice42.api_key == MINTED_KEY
-    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
-
-
-@pytest.mark.asyncio
 async def test_losing_the_lease_skips_provisioning(config, lease, mps, upsert, sip):
     """A concurrent request already holds it; minting again would duplicate keys."""
     lease.claim.return_value = None
@@ -206,85 +245,6 @@ async def test_losing_the_lease_skips_provisioning(config, lease, mps, upsert, s
     sip.assert_not_awaited()
     lease.complete.assert_not_awaited()
     lease.release.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_key_mint_failure_releases_the_lease(config, lease, mps, upsert, sip):
-    """Nothing was persisted, so the next request should retry immediately."""
-    mps.side_effect = RuntimeError("MPS down")
-
-    assert not await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    upsert.assert_not_awaited()
-    lease.release.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
-    lease.complete.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_missing_service_key_is_treated_as_failure(config, lease, mps, upsert):
-    """A 200 with no key must not mark the org bootstrapped and never retry."""
-    mps.return_value = {}
-
-    assert not await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    upsert.assert_not_awaited()
-    lease.release.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
-    lease.complete.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_sip_failure_leaves_the_lease_pending_for_a_throttled_retry(
-    config, lease, mps, upsert, sip
-):
-    """The config is persisted, so releasing would retry a failing provider on
-    every request; the staleness window should pace it instead."""
-    config.return_value = _voice42_config(EXISTING_KEY)
-    sip.return_value = False
-
-    assert not await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    lease.complete.assert_not_awaited()
-    lease.release.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_new_org_keeps_its_configuration_when_sip_fails(
-    config, lease, mps, upsert, sip
-):
-    sip.return_value = False
-
-    assert not await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    upsert.assert_awaited_once()
-    lease.release.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_byok_org_still_gets_owner_scoped_sip(config, lease, mps, upsert, sip):
-    """SIP ownership is independent of the organization's model configuration."""
-    config.return_value = _byok_config()
-
-    assert await bootstrap.ensure_organization_bootstrapped(
-        ORG_ID, created_by=CREATED_BY
-    )
-
-    mps.assert_not_awaited()
-    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
 
 
 @pytest.mark.asyncio

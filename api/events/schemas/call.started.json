@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "call.started v1 data",
+  "type": "object",
+  "properties": {
+    "workflow_run_id": {
+      "type": "integer"
+    },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workflow_run_id"
+  ],
+  "additionalProperties": true
+}

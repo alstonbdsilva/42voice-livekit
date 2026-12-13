@@ -14,6 +14,30 @@ from api.constants import DEPLOYMENT_MODE, VOICE42_MPS_SECRET_KEY, MPS_API_URL
 from api.errors.failure import ErrorSource, classify_exception, log_failure
 from api.errors.mps import MPSUnavailableError
 
+
+
+def _refuse_when_mps_unconfigured(request: httpx.Request) -> None:
+    # MPS_API_URL is empty when managed services are off; fail like an unreachable
+    # service instead of sending a request to a hostless URL.
+    if not request.url.host:
+        raise httpx.ConnectError(
+            "Managed services are not configured (MPS_API_URL is empty).",
+            request=request,
+        )
+
+
+class _MPSAsyncClient(httpx.AsyncClient):
+    async def send(self, request, **kwargs):
+        _refuse_when_mps_unconfigured(request)
+        return await super().send(request, **kwargs)
+
+
+class _MPSClient(httpx.Client):
+    def send(self, request, **kwargs):
+        _refuse_when_mps_unconfigured(request)
+        return super().send(request, **kwargs)
+
+
 _INVALID_SERVICE_KEY_STATUSES = frozenset({401, 403})
 
 
@@ -90,7 +114,7 @@ class MPSServiceKeyClient:
         For OSS mode: organization_id should be None
         For authenticated mode: organization_id should be provided
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             request_body = {
                 "name": name,
                 "description": description or f"Service key: {name}",
@@ -145,7 +169,7 @@ class MPSServiceKeyClient:
         scoped by ``organization_id`` and authenticated with the Voice42/MPS
         control-plane secret. No model-service key participates in ownership.
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.put(
                 f"{self.base_url}/api/v1/cloudonix/domains/self",
                 headers=self._get_headers(organization_id, created_by),
@@ -180,7 +204,7 @@ class MPSServiceKeyClient:
         For OSS mode: Use created_by to filter keys
         For authenticated mode: Use organization_id to filter keys
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             params = {}
 
             if DEPLOYMENT_MODE == "oss":
@@ -231,7 +255,7 @@ class MPSServiceKeyClient:
         created_by: Optional[str] = None,
     ) -> Optional[dict]:
         """Get a specific service key by ID."""
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/service-keys/{key_id}",
                 headers=self._get_headers(organization_id, created_by),
@@ -288,7 +312,7 @@ class MPSServiceKeyClient:
             logger.error(f"Service key {key_id} not found or access denied")
             return False
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.delete(
                 f"{self.base_url}/api/v1/service-keys/{key_id}",
                 headers=self._get_headers(organization_id, created_by),
@@ -317,7 +341,7 @@ class MPSServiceKeyClient:
         Raises:
             HTTPException: If the API call fails
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/service-keys/usage/self",
                 headers={
@@ -352,7 +376,7 @@ class MPSServiceKeyClient:
         Returns:
             Dictionary containing total_credits_used and remaining_credits
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/service-keys/usage/created-by",
                 json={"created_by": created_by},
@@ -389,7 +413,7 @@ class MPSServiceKeyClient:
             "billing_details": billing_details or {},
         }
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/billing/accounts/{organization_id}/checkout-sessions",
                 json=payload,
@@ -420,7 +444,7 @@ class MPSServiceKeyClient:
         created_by: Optional[str] = None,
     ) -> dict:
         """Get the MPS v2 billing account balance and recent credit ledger."""
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/billing/accounts/{organization_id}/ledger",
                 params={"page": page, "limit": limit},
@@ -450,7 +474,7 @@ class MPSServiceKeyClient:
 
         operation = "get_billing_pricing"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with _MPSAsyncClient(timeout=self.timeout) as client:
                 response = await client.get(
                     f"{self.base_url}/api/v1/billing/accounts/{organization_id}/pricing",
                     headers=self._get_headers(organization_id=organization_id),
@@ -484,7 +508,7 @@ class MPSServiceKeyClient:
         created_by: Optional[str] = None,
     ) -> dict:
         """Create or return the MPS v2 billing account for an organization."""
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/billing/accounts/{organization_id}/balance",
                 headers=self._get_headers(
@@ -527,7 +551,7 @@ class MPSServiceKeyClient:
         if minimum_credits is not None:
             payload["minimum_credits"] = minimum_credits
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/billing/accounts/{organization_id}/run-authorization",
                 json=payload,
@@ -568,7 +592,7 @@ class MPSServiceKeyClient:
         if minimum_credits is not None:
             payload["minimum_credits"] = minimum_credits
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/service-keys/run-authorization/self",
                 json=payload,
@@ -602,7 +626,7 @@ class MPSServiceKeyClient:
         if workflow_run_id is not None:
             payload["workflow_run_id"] = workflow_run_id
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/service-keys/correlation-id/self",
                 json=payload,
@@ -655,7 +679,7 @@ class MPSServiceKeyClient:
 
         max_attempts = max(1, max_attempts)
         last_response: httpx.Response | None = None
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with _MPSAsyncClient(timeout=self.timeout) as client:
             for attempt in range(1, max_attempts + 1):
                 response = await client.post(
                     (
@@ -725,7 +749,7 @@ class MPSServiceKeyClient:
         Raises:
             httpx.HTTPStatusError: If the API call fails
         """
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+        async with _MPSAsyncClient(timeout=httpx.Timeout(60.0)) as client:
             files = {
                 "file": (filename, audio_data, content_type),
             }
@@ -774,7 +798,7 @@ class MPSServiceKeyClient:
         """
         operation = "validate_service_key"
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with _MPSClient(timeout=self.timeout) as client:
                 response = client.get(
                     f"{self.base_url}/api/v1/service-keys/usage/self",
                     headers={
@@ -834,7 +858,7 @@ class MPSServiceKeyClient:
         """
         operation = "get_voices"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with _MPSAsyncClient(timeout=self.timeout) as client:
                 params = {}
                 if model:
                     params["model"] = model
@@ -918,7 +942,7 @@ class MPSServiceKeyClient:
         # Remove JSON content-type so httpx sets the correct multipart boundary.
         headers.pop("Content-Type", None)
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+        async with _MPSAsyncClient(timeout=httpx.Timeout(300.0)) as client:
             with open(file_path, "rb") as fh:
                 files = {"file": (filename, fh.read(), content_type)}
 
@@ -969,7 +993,7 @@ class MPSServiceKeyClient:
             HTTPException: If the API call fails
         """
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+            async with _MPSAsyncClient(timeout=httpx.Timeout(30.0)) as client:
                 response = await client.post(
                     f"{self.base_url}/api/v1/workflow/create-workflow",
                     json={

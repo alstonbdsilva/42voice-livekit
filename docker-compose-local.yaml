@@ -1,4 +1,4 @@
-name: voice42-local
+name: 42voice-local
 
 services:
   postgres:

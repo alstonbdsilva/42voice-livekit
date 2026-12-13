@@ -7,6 +7,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
+from api.db.outbox import add_outbox_event
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     OrganizationModel,
@@ -360,6 +361,26 @@ class WorkflowRunClient(BaseDBClient):
             ]
             return runs, total_count
 
+    async def _emit_call_ended(self, session, run: WorkflowRunModel) -> None:
+        """Outbox row in the completion transaction (committed or rolled back with it)."""
+        workflow = await session.get(WorkflowModel, run.workflow_id)
+        duration = float((run.usage_info or {}).get("call_duration_seconds") or 0)
+        await add_outbox_event(
+            session,
+            event_type="call.ended",
+            aggregate_type="workflow_run",
+            aggregate_id=run.id,
+            source="api/workflow_run",
+            organization_id=workflow.organization_id if workflow else None,
+            data={
+                "workflow_run_id": run.id,
+                "workflow_id": run.workflow_id,
+                "duration_seconds": duration,
+                "channel": run.call_type.value if hasattr(run.call_type, "value") else run.call_type,
+                "mode": run.mode,
+            },
+        )
+
     async def update_workflow_run(
         self,
         run_id: int,
@@ -430,6 +451,8 @@ class WorkflowRunClient(BaseDBClient):
             if extra:
                 run.extra = {**run.extra, **extra}
             if is_completed:
+                if not run.is_completed:  # first completion only
+                    await self._emit_call_ended(session, run)
                 run.is_completed = is_completed
             if state:
                 run.state = state

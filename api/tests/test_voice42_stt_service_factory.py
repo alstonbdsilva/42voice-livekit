@@ -14,6 +14,13 @@ from api.services.pipecat.service_factory import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _managed_services_url(monkeypatch):
+    monkeypatch.setattr(
+        "api.services.pipecat.service_factory.MPS_API_URL", "https://mps.test"
+    )
+
+
 def _audio_config() -> AudioConfig:
     return AudioConfig(
         transport_in_sample_rate=16000,

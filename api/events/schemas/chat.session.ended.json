@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.session.ended v1 data",
+  "type": "object",
+  "properties": {
+    "workflow_run_id": {
+      "type": "integer"
+    },
+    "duration_seconds": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workflow_run_id"
+  ],
+  "additionalProperties": true
+}

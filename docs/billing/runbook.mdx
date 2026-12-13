@@ -1,0 +1,112 @@
+---
+title: "Billing runbook"
+description: "Environment variables, gateway dashboard setup, and the steps to take Stripe from test to live."
+---
+
+This page is for the person who configures payments. The design and build plan is `billing-design.md` at the repo root. Card data never touches Voice42: all payment pages are hosted by the gateway.
+
+## Scope
+
+| Gateway | Entity | What it takes | v1 scope |
+|---|---|---|---|
+| Stripe | UK/EU | Cards, Apple Pay, Google Pay, PayPal, Revolut Pay (hosted Checkout) | Packs, subscriptions, auto top-up |
+| Razorpay | Indian | UPI, Indian cards (INR) | One-off packs only. Auto-renew comes later, once the account is approved |
+
+India has no auto top-up in v1. Indian orgs get a low-balance email with a pay link.
+
+## Open decisions (must be decided before live keys)
+
+These are not answered in the code. Do not switch to live keys until each one has an answer.
+
+| Topic | Question to answer |
+|---|---|
+| UK/EU VAT | Which legal entity exactly (UK Ltd or an EU company), where it is VAT-registered, whether consumer sales are allowed, and OSS or non-Union obligations |
+| India GST | GST rate and SAC code for the service, GSTIN collection for B2B buyers, e-invoicing threshold, and whether Razorpay-issued invoices are enough |
+| Auto-renewal consent | Whether extra pre-contract wording, renewal reminders, or and cooling-off rights apply (UK/EU consumer rules). Our policy is no refunds |
+| Read-only data | Retention period for read-only orgs, and release of platform-provisioned phone numbers |
+| Terms | Terms of Service must be published and must state that payments are non-refundable |
+
+## Environment variables
+
+The same names are in `api/.env.example`. Going live means swapping the gateway values below and restarting the API and the ARQ worker, since both read the environment.
+
+| Variable | Meaning |
+|---|---|
+| `STRIPE_SECRET_KEY` | Secret or restricted key of the UK/EU Stripe account. Test: `sk_test_...` or `rk_test_...`. Live: `sk_live_...` or `rk_live_...` |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret (`whsec_...`) of the endpoint in the same mode as the key |
+| `STRIPE_AUTOMATIC_TAX` | `true` once Stripe Tax registrations exist. Default `false` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Indian entity's Razorpay keys. Test: `rzp_test_...`. Live: `rzp_live_...` |
+| `RAZORPAY_WEBHOOK_SECRET` | Secret typed into the Razorpay webhook form |
+| `BILLING_COUNTRY_HEADER` | `CF-IPCountry` (Cloudflare in front). Required in production: the billing country is bound from it. If unset or unknown (`XX`, `T1`), starting billing fails with `409 country_unverified` and the API logs a startup warning |
+| `BILLING_DEFAULT_COUNTRY` | Fallback country for price display when the location is unknown. `IN` is treated as `US`. Default `US` |
+| `BILLING_DEV_COUNTRY` | Local, test and development only: stands in for the IP country. Ignored in production |
+| `BILLING_DEVICE_COOKIE_SECRET` | Signs the trial device cookie. Do not reuse `OSS_JWT_SECRET` |
+| `INVOICE_COMPANY_NAME`, `_ADDRESS`, `_EMAIL`, `_WEBSITE`, `_TAX_ID` | Seller block of the UK/EU entity (legacy invoices) |
+| `INVOICE_IN_COMPANY_NAME`, `_ADDRESS`, `_EMAIL`, `_GSTIN` | Seller block of the Indian entity (Razorpay invoices) |
+| `BACKEND_API_ENDPOINT`, `UI_APP_URL` | Webhook base URL and return URLs. Must be public HTTPS in live |
+
+No publishable key is needed, because the app does not load Stripe.js.
+
+## Stripe dashboard checklist
+
+Repeat this in test mode first, then in live mode.
+
+| Setting | Value |
+|---|---|
+| Account | Activated for the UK/EU entity. Public business details, statement descriptor, Checkout branding |
+| Webhook endpoint | `{BACKEND_API_ENDPOINT}/api/v1/billing/webhooks/stripe`. Copy its signing secret to `STRIPE_WEBHOOK_SECRET` |
+| Webhook events | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_method.detached`, `payment_method.updated`, `payment_method.automatically_updated`, `charge.refunded`, `charge.dispute.created` |
+| Payment methods | Cards (Visa, Mastercard, Amex), Apple Pay, Google Pay, PayPal (also request recurring PayPal payments; Stripe must approve it), Revolut Pay. Leave the rest off unless wanted |
+| Apple Pay domain | Not needed while we use Stripe-hosted Checkout. Needed only if Checkout moves to a custom domain or card fields are embedded |
+| Customer Portal | Not used. Leave unconfigured |
+| Subscriptions and emails | Retry about 3 times over 7 days (or Smart Retries with a 1-week window). After the last retry, cancel the subscription. Turn off Stripe's failed-payment and expiring-card emails, since the app sends its own |
+| Invoices | Numbering prefix, company and tax details |
+| Stripe Tax | Enable, set the origin address, add registrations, default product tax code for SaaS, prices exclusive of tax. Then set `STRIPE_AUTOMATIC_TAX=true` |
+| Products and prices | Do not create by hand. The app creates them on first use |
+| Radar | Defaults |
+
+## Razorpay dashboard checklist
+
+- Live keys in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`.
+- Webhook `{BACKEND_API_ENDPOINT}/api/v1/billing/webhooks/razorpay` with a secret that goes into `RAZORPAY_WEBHOOK_SECRET`. Subscribe to the events in `billing-design.md` section 3.4.
+- Payment Links enabled, with the return URL `{UI_APP_URL}/billing`.
+- Automatic capture on.
+- International payments **off**. This is the main guard against buying the INR price from abroad.
+- GST details filled in.
+
+## Switch Stripe from test to live
+
+Do these in order. Each step assumes the previous one passed.
+
+1. Confirm every "Open decisions" item above has an answer, and the Terms (stating no refunds) are published.
+2. In the Stripe live dashboard, activate the account for the UK/EU entity. Set business details, statement descriptor, and Checkout branding.
+3. Enable the payment methods from the checklist: cards, Apple Pay, Google Pay, PayPal (request recurring approval), Revolut Pay.
+4. Create the live webhook endpoint `{BACKEND_API_ENDPOINT}/api/v1/billing/webhooks/stripe` with the 14 events from the checklist. Copy its `whsec_...` signing secret.
+5. Create a restricted live key (`rk_live_...`) limited to the objects in `billing-design.md` section 3.3. Use the full secret key only if the restricted key cannot do the job.
+6. Set Stripe's subscription retry and cancel rules, and turn off Stripe's own failed-payment emails.
+7. Set invoice numbering and company details. Enable Stripe Tax and set `STRIPE_AUTOMATIC_TAX=true` only if registrations exist.
+8. Replace the Stripe values in the server environment: `STRIPE_SECRET_KEY` with the live key and `STRIPE_WEBHOOK_SECRET` with the live `whsec_...`. Both must be live. Confirm `BACKEND_API_ENDPOINT` and `UI_APP_URL` are public HTTPS.
+9. Restart the API and the ARQ worker.
+10. Verify with a small real payment: buy the smallest pack with your own card. Check that the Stripe webhook deliveries return 2xx, that the payment row is stored with `livemode` true, that minutes are granted on `payment.succeeded`, and that `invoice_url` is set.
+11. Verify the refund webhook: we do not offer refunds. If one is issued directly in the Stripe or Razorpay dashboard, check that `charge.refunded` (or `refund.processed`) arrives, maps to `refund.succeeded`, and that the ledger is reversed.
+12. If you made a test subscription, cancel it. Keep test keys out of production.
+
+## Data cutover (from `billing-design.md` section 8.1)
+
+This is an ordered list for the engineering team, not for the gateway owner.
+
+1. Deploy the schema and ledger code. Nothing reads it yet.
+2. Deploy the dual write, so the old and new paths stay in step.
+3. Run the backfill: `python -m scripts.billing_backfill`.
+4. Run reconciliation nightly and on demand, and fix any drift.
+5. After three clean days, super admin sets `billing.flags.ledger_reads = true`. From then on the ledger is the source of truth.
+6. Ship new checkout, subscriptions, trial, and the read-only gate on top of the ledger.
+7. Run the cleanup slice to remove the old write paths.
+
+Existing Stripe purchases are sandbox test payments and are wiped. Every org starts the ledger at zero.
+
+## Billing country and pricing
+
+The billing country is bound from the request's IP country (`BILLING_COUNTRY_HEADER`), not chosen by the buyer. Visitors in India get India pricing (INR, Razorpay) and can bind only India. Visitors elsewhere can never bind India and see non-INR prices. When the country cannot be determined, binding fails closed with `409 country_unverified`. After the first payment the country is locked; a super admin must change it in the database, as there is no rebind action in the admin UI.
+
+Payments are non-refundable. The admin UI has no refund action.

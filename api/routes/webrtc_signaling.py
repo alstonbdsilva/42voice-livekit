@@ -57,7 +57,10 @@ from api.services.pipecat.ws_sender_registry import (
     unregister_ws_sender,
 )
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.workflow.embed_session_service import validate_embed_origin
+from api.services.workflow.embed_session_service import (
+    load_embed_actor,
+    validate_embed_origin,
+)
 
 router = APIRouter(prefix="/ws")
 
@@ -931,7 +934,7 @@ async def public_signaling_websocket(
 
     # Create a minimal user object for compatibility with signaling manager
     # Use the embed token creator as the user
-    user = await db_client.get_user_by_id(embed_token.created_by)
+    user = await load_embed_actor(embed_token)
     if not user:
         await websocket.close(code=1008, reason="Invalid user")
         return

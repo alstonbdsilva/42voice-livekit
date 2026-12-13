@@ -165,6 +165,7 @@ async def test_summary_adds_sales_and_costs_by_month_and_partner():
     with patch.object(finance, "db_client") as dbc:
         dbc.list_provider_rates = AsyncMock(return_value=RATES)
         dbc.finance_sales = AsyncMock(return_value=sales)
+        dbc.get_billing_setting = AsyncMock(return_value=None)
         dbc.finance_runs = runs
         dbc.finance_minutes = AsyncMock(return_value={"sold": 300.0, "used": 1.5, "unused": 298.5})
         dbc.finance_organization_names = AsyncMock(return_value={3: "Casa"})

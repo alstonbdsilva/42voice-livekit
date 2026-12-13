@@ -6,23 +6,68 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { loginApiV1AuthLoginPost } from "@/client/sdk.gen";
+import type { AuthResponse, OtpChallengeResponse } from "@/client/types.gen";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { OAuthButtons } from "@/components/auth/OAuthButtons";
+import { OtpCodeStep } from "@/components/auth/OtpCodeStep";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { detailFromError } from "@/lib/apiError";
+import { authErrorDetail, isOtpRequired, storeSession } from "@/lib/auth/authFlow";
+
+import { EmailCodeSignIn } from "./EmailCodeSignIn";
+
+const OAUTH_ERRORS: Record<string, string> = {
+  oauth_failed: "Sign-in with that provider failed. Please try again.",
+  oauth_state_mismatch: "Your sign-in session expired or was interrupted. Please try again.",
+  email_unverified_at_provider: "Your email address is not verified with that provider. Verify it there and try again.",
+  account_disabled: "Your account has been disabled. Please contact your administrator.",
+  account_unverified: "Sign in with an email code first to confirm this address, then link Google/Microsoft.",
+  signup_disabled: "New sign-ups are currently closed. Sign in with an existing account.",
+};
 
 export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  // Password was right on an untrusted browser: the emailed-code step.
+  const [challenge, setChallenge] = useState<OtpChallengeResponse | null>(null);
 
   // Sent here by the session check when an admin disabled the account.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("reason") === "disabled") {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reason") === "disabled") {
       toast.error("Your account has been disabled. Please contact your administrator.");
     }
+    const code = params.get("error");
+    if (code) setOauthError(OAUTH_ERRORS[code] ?? OAUTH_ERRORS.oauth_failed);
   }, []);
+
+  const finishSignIn = async (data: AuthResponse) => {
+    await storeSession(data);
+    window.location.href = data.user.must_change_password ? "/auth/change-password" : "/after-sign-in";
+  };
+
+  // Logging in again with the same password emails a fresh code.
+  const resendCode = async (): Promise<OtpChallengeResponse | { error: string; retryAfter?: number }> => {
+    const res = await loginApiV1AuthLoginPost({ body: { email, password } });
+    if (res.error || !res.data) {
+      const d = authErrorDetail(res.error);
+      return {
+        error: d.message || detailFromError(res.error, "Could not send a new code"),
+        retryAfter: d.retry_after,
+      };
+    }
+    if (!isOtpRequired(res.data)) {
+      await finishSignIn(res.data);
+      return { error: "Signing you in..." };
+    }
+    return res.data;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,22 +79,16 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
       });
 
       if (res.error || !res.data) {
-        const detail = (res.error as { detail?: string })?.detail;
-        toast.error(detail || "Login failed");
+        const d = authErrorDetail(res.error);
+        toast.error(d.message || detailFromError(res.error, "Login failed"));
         return;
       }
 
-      await fetch("/api/auth/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: res.data.token, user: res.data.user }),
-      });
-
-      if (res.data.user.must_change_password) {
-        window.location.href = "/auth/change-password";
-      } else {
-        window.location.href = "/after-sign-in";
+      if (isOtpRequired(res.data)) {
+        setChallenge(res.data);
+        return;
       }
+      await finishSignIn(res.data);
     } catch {
       toast.error("An error occurred. Please try again.");
     } finally {
@@ -71,6 +110,30 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
         </p>
       </div>
 
+      {oauthError && (
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {oauthError}
+        </p>
+      )}
+
+      <Tabs defaultValue="password" className="gap-4 pt-1">
+        <TabsList className="grid w-full grid-cols-2">
+          <TabsTrigger value="password">Password</TabsTrigger>
+          <TabsTrigger value="code">Email code</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="password">
+      {challenge ? (
+        <OtpCodeStep
+          email={email}
+          challengeId={challenge.challenge_id}
+          resendAfter={challenge.resend_after}
+          onResend={resendCode}
+          onBack={() => setChallenge(null)}
+          onVerified={finishSignIn}
+          allowTrustDevice
+        />
+      ) : (
       <form onSubmit={handleSubmit} className="space-y-4 pt-1">
         <div className="space-y-1.5">
           <Label htmlFor="email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -133,6 +196,15 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
           <ArrowRight className="h-4 w-4" />
         </Button>
       </form>
+      )}
+        </TabsContent>
+
+        <TabsContent value="code">
+          <EmailCodeSignIn />
+        </TabsContent>
+      </Tabs>
+
+      <OAuthButtons />
 
       {signupEnabled && (
         <p className="text-center text-xs text-muted-foreground pt-2">

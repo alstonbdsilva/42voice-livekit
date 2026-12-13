@@ -236,7 +236,8 @@ async def test_authorize_workflow_run_oss_exhausted_key_blocks_run(
 
     assert result.has_quota is False
     assert result.error_code == "quota_exceeded"
-    assert "app.voice42.com" in result.error_message
+    assert "Model configurations" in result.error_message
+    assert "app.voice42.com" not in result.error_message
     assert "/billing" not in result.error_message
     check_usage.assert_awaited_once_with(api_key)
 
@@ -1277,3 +1278,25 @@ async def test_no_plan_refuses_the_call_before_anything_billable(
     # The refusal is kept for the notification bell.
     quota_service.record_blocked_call.assert_awaited_once()
     assert quota_service.record_blocked_call.call_args.kwargs["organization_id"] == 42
+
+
+@pytest.mark.parametrize(
+    ("llm", "missing"),
+    [
+        (SimpleNamespace(provider="openai", api_key=""), True),
+        (SimpleNamespace(provider="openai", api_key=None), True),
+        (SimpleNamespace(provider="openai", api_key="sk-real"), False),
+        (
+            SimpleNamespace(
+                provider="openai", api_key="", get_all_api_keys=lambda: ["", "sk-2"]
+            ),
+            False,
+        ),
+        # Voice42-managed keys are checked by the service-key path instead.
+        (SimpleNamespace(provider=ServiceProviders.VOICE42, api_key=""), False),
+        (SimpleNamespace(provider="custom"), False),
+        (None, False),
+    ],
+)
+def test_llm_key_missing(llm, missing):
+    assert quota_service._llm_key_missing(SimpleNamespace(llm=llm)) is missing

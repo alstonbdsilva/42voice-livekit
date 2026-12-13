@@ -14,6 +14,7 @@ from api.db import db_client
 from api.db.models import KnowledgeBaseChunkModel
 from api.services.gen_ai import build_embedding_service
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.storage_keys import key_under_prefix
 from api.services.storage import storage_fs
 
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
@@ -62,6 +63,15 @@ async def process_knowledge_base_document(
     )
 
     temp_file_path = None
+
+    if not key_under_prefix(s3_key, f"knowledge_base/{organization_id}/"):
+        logger.warning(
+            f"Document {document_id}: s3_key outside org {organization_id} prefix"
+        )
+        await db_client.update_document_status(
+            document_id, "failed", error_message="Invalid storage key"
+        )
+        return
 
     try:
         await db_client.update_document_status(document_id, "processing")

@@ -148,6 +148,11 @@ def setup_logging():
             diagnose=False,
         )
 
+    # Copy of recent warnings/errors for the developer console.
+    from api.services.observability import log_buffer
+
+    log_buffer.install(patched)
+
     loguru.logger = patched
 
     # Intercept standard library logging (uvicorn, etc.) and redirect to loguru

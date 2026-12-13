@@ -226,6 +226,8 @@ async def initiate_call(
                     status_code=400,
                     detail="workflow_run_workflow_mismatch",
                 )
+            if workflow_run.is_completed:
+                raise HTTPException(status_code=409, detail="workflow_run_already_completed")
             workflow_run_name = workflow_run.name
 
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)

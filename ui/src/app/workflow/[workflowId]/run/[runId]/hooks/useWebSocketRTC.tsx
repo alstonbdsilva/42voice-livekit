@@ -6,6 +6,7 @@ import { TurnCredentialsResponse } from "@/client/types.gen";
 import { WorkflowValidationError } from "@/components/flow/types";
 import type { ConversationNodeTransitionItem, RealtimeFeedbackMessage as FeedbackMessage } from "@/components/workflow/conversation";
 import { useAppConfig } from "@/context/AppConfigContext";
+import { actAsWsParam } from '@/lib/actAs';
 import { resolveBrowserBackendUrl } from '@/lib/apiClient';
 import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
@@ -127,7 +128,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
         // is no longer needed.
         const baseUrl = client.getConfig().baseUrl || resolveBrowserBackendUrl();
         const wsUrl = baseUrl.replace(/^http/, 'ws');
-        return `${wsUrl}/api/v1/ws/signaling/${workflowId}/${workflowRunId}?token=${accessToken}`;
+        return `${wsUrl}/api/v1/ws/signaling/${workflowId}/${workflowRunId}?token=${accessToken}${actAsWsParam()}`;
     }, [workflowId, workflowRunId, accessToken]);
 
     const closePeerConnection = useCallback((pc: RTCPeerConnection | null, delayClose = false) => {

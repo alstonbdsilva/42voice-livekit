@@ -15,6 +15,7 @@ export interface LocalUser extends BaseUser {
   displayName?: string;
   provider_id?: string;
   is_superuser?: boolean;
+  is_developer?: boolean;
   role?: string;
   enforce_global_ai_models?: boolean;
   must_change_password?: boolean;

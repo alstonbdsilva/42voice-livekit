@@ -43,6 +43,7 @@ class RateLimiter:
         rate_limit: int = 1,
         *,
         scope_key: str | None = None,
+        window_seconds: float = 1.0,
     ) -> bool:
         """
         Enforces strict rate limit: max N calls per rolling second window
@@ -55,7 +56,7 @@ class RateLimiter:
 
         key = f"rate_limit:{scope_key or organization_id}"
         now = time.time()
-        window_start = now - 1.0  # 1 second sliding window
+        window_start = now - window_seconds  # sliding window (default 1s)
 
         # Lua script for atomic sliding window operation
         lua_script = """
@@ -73,7 +74,7 @@ class RateLimiter:
         if current_requests < max_requests then
             -- Add current timestamp
             redis.call('ZADD', key, now, ARGV[4])
-            redis.call('EXPIRE', key, 2)  -- Expire after 2 seconds
+            redis.call('EXPIRE', key, tonumber(ARGV[5]))
             return 1
         else
             return 0
@@ -82,7 +83,14 @@ class RateLimiter:
 
         try:
             result = await redis_client.eval(
-                lua_script, 1, key, now, window_start, rate_limit, uuid.uuid4().hex
+                lua_script,
+                1,
+                key,
+                now,
+                window_start,
+                rate_limit,
+                uuid.uuid4().hex,
+                int(window_seconds) + 1,
             )
             return bool(result)
         except Exception as e:
@@ -91,7 +99,12 @@ class RateLimiter:
             return False
 
     async def get_next_available_slot(
-        self, organization_id: int, rate_limit: int = 1, *, scope_key: str | None = None
+        self,
+        organization_id: int,
+        rate_limit: int = 1,
+        *,
+        scope_key: str | None = None,
+        window_seconds: float = 1.0,
     ) -> float:
         """
         Returns seconds until next available slot
@@ -108,13 +121,26 @@ class RateLimiter:
                 return 0.0  # Can call immediately
 
             oldest_time = oldest[0][1]
-            next_available = oldest_time + 1.0  # 1 second after oldest
+            next_available = oldest_time + window_seconds
             wait_time = max(0, next_available - time.time())
 
             return wait_time
         except Exception as e:
             logger.error(f"Rate limiter get_next_available_slot error: {e}")
             return 1.0  # Default wait time on error
+
+    async def is_rate_limited(
+        self, scope_key: str, rate_limit: int, window_seconds: float
+    ) -> bool:
+        """True if the acquire_token bucket ``scope_key`` is full. Adds nothing."""
+        redis_client = await self._get_redis()
+        key = f"rate_limit:{scope_key}"
+        try:
+            await redis_client.zremrangebyscore(key, 0, time.time() - window_seconds)
+            return await redis_client.zcard(key) >= rate_limit
+        except Exception as e:
+            logger.error(f"Rate limiter is_rate_limited error: {e}")
+            return False
 
     async def try_acquire_concurrent_slot(
         self, organization_id: int, max_concurrent: int = 20

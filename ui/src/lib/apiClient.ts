@@ -1,5 +1,6 @@
 import type { Client } from '@/client/client';
 import type { CreateClientConfig } from '@/client/client.gen';
+import { ACT_AS_HEADER, actAsHeaders, exitActAs, getActAs, isActAsFailure } from '@/lib/actAs';
 import { reportPlanRefusal } from '@/lib/planRequired';
 
 export function getServerBackendUrl() {
@@ -61,17 +62,54 @@ let interceptorRegistered = false;
  * Register a request interceptor that attaches a fresh access token
  * to every outgoing SDK request. Idempotent — safe for React strict mode.
  */
-export function setupAuthInterceptor(apiClient: Client, getAccessToken: () => Promise<string>) {
+export function setupAuthInterceptor(
+    apiClient: Client,
+    getAccessToken: () => Promise<string>,
+    refreshAccessToken?: () => Promise<string | null>,
+) {
     if (interceptorRegistered) return;
     interceptorRegistered = true;
 
+    // A 401 on a signed request means the access token expired early or the
+    // session was revoked: refresh once (single-flight in the provider). The
+    // refresh sends the user to login if the session is over. Only GET/HEAD
+    // are replayed, since a consumed request body cannot be sent again.
+    if (refreshAccessToken) {
+        apiClient.interceptors.response?.use(async (response, request) => {
+            const sent = request?.headers.get('Authorization');
+            if (response.status !== 401 || !sent?.startsWith('Bearer ') || request.url.includes('/api/v1/auth/')) {
+                return response;
+            }
+            const token = await refreshAccessToken();
+            if (!token || `Bearer ${token}` === sent || !['GET', 'HEAD'].includes(request.method)) {
+                return response;
+            }
+            const headers = new Headers(request.headers);
+            headers.set('Authorization', `Bearer ${token}`);
+            return fetch(new Request(request, { headers }));
+        });
+    }
+
     // A refusal for lack of a plan opens the plan popup, whichever screen asked.
-    apiClient.interceptors.response?.use(async (response) => {
+    apiClient.interceptors.response?.use(async (response, request) => {
         await reportPlanRefusal(response);
+        // An acting request the server no longer accepts ends the act-as session.
+        if (!response.ok && request?.headers.has(ACT_AS_HEADER) && getActAs()) {
+            try {
+                const body = (await response.clone().json()) as { detail?: { code?: string } };
+                if (isActAsFailure(response.status, body?.detail?.code)) {
+                    exitActAs();
+                    window.location.assign('/partner/clients');
+                }
+            } catch {
+                // not a JSON error body
+            }
+        }
         return response;
     });
 
     apiClient.interceptors.request.use(async (request) => {
+        for (const [k, v] of Object.entries(actAsHeaders(request.url))) request.headers.set(k, v);
         if (request.headers.get('Authorization')) {
             return request;
         }

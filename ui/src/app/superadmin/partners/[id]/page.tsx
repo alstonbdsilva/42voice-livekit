@@ -1,11 +1,12 @@
 "use client";
 
-import { AlertCircle, ArrowLeft, Ban, Building2, CircleCheck, Edit, Eye, KeyRound, Loader2, Mail,Plus, RefreshCw, Search, Trash2, Users } from "lucide-react";
+import { AlertCircle, ArrowLeft, Ban, Building2, CircleCheck, Edit, Eye, KeyRound, Loader2, Mail,Plus, RefreshCw, Search, Trash2, UserCog, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use,useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { PartnerCommissionCard } from "@/app/superadmin/commission/PartnerCommissionCard";
 import {
     createNormalUserBySuperadminApiV1SuperuserUsersPost,
     deletePartnerApiV1SuperuserPartnersPartnerIdDelete,
@@ -17,6 +18,7 @@ import {
 import type { PartnerOverviewResponse, PartnerResponse, UserDetailResponse } from "@/client/types.gen";
 import { ActiveBadge, ToggleStatusDialog } from "@/components/admin/AccountStatus";
 import { ChangePasswordDialog } from "@/components/admin/ChangePasswordDialog";
+import { PartnerChangeDialog } from "@/components/admin/PartnerChangeDialog";
 import { PartnerActivityTabs, PartnerStatsGrid } from "@/components/admin/PartnerOverview";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -62,6 +64,10 @@ export default function PartnerDetailPage({ params }: { params: Promise<{ id: st
 
     // Change the partner admin's password
     const [changingAdminPassword, setChangingAdminPassword] = useState(false);
+
+    // Demote the partner admin back to a client (super admin only)
+    const [demoting, setDemoting] = useState(false);
+    const isSuperAdmin = Boolean((user as { is_superuser?: boolean } | null)?.is_superuser);
 
     // Selected Client Details Modal State
     const [selectedClientDetails, setSelectedClientDetails] = useState<UserDetailResponse | null>(null);
@@ -317,6 +323,13 @@ export default function PartnerDetailPage({ params }: { params: Promise<{ id: st
                             </Button>
                         )}
 
+                        {isSuperAdmin && partner.admin_user_id && !partner.is_superuser && partner.id !== 1 &&
+                            partner.admin_user_id !== (user as { id?: number } | null)?.id && (
+                            <Button variant="outline" size="sm" onClick={() => setDemoting(true)}>
+                                <UserCog className="h-4 w-4 mr-2" /> Demote to client
+                            </Button>
+                        )}
+
                         <Button
                             variant="outline"
                             size="sm"
@@ -396,6 +409,8 @@ export default function PartnerDetailPage({ params }: { params: Promise<{ id: st
                     {overviewError}
                 </div>
             )}
+
+            {isSuperAdmin && <PartnerCommissionCard partnerId={partnerId} />}
 
             {/* Clients Table for this Partner */}
             <Card>
@@ -631,6 +646,17 @@ export default function PartnerDetailPage({ params }: { params: Promise<{ id: st
                     userId={partner.admin_user_id}
                     userLabel={`${partner.name} (partner admin)`}
                     userEmail={partner.admin_email}
+                />
+            )}
+
+            {partner.admin_user_id && (
+                <PartnerChangeDialog
+                    open={demoting}
+                    onOpenChange={setDemoting}
+                    mode="demote"
+                    userId={partner.admin_user_id}
+                    userLabel={partner.admin_email || `${partner.name} (partner admin)`}
+                    onChanged={fetchPartnerDetails}
                 />
             )}
 

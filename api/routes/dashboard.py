@@ -15,7 +15,7 @@ from api.routes.workflow import (
 from api.services.auth.depends import get_user
 from api.services.call_concurrency import call_concurrency
 from api.services.dashboard.overview import build_overview
-from api.services.dashboard.scope import DashboardScopeError, resolve_dashboard_scope
+from api.services.dashboard.scope import DashboardScopeError, get_dashboard_scope
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -129,7 +129,7 @@ async def get_dashboard_overview(
 ) -> DashboardOverviewResponse:
     """Role-scoped Overview data for the signed-in user."""
     try:
-        role, organization_id, user_id = resolve_dashboard_scope(user)
+        role, organization_id, user_id = await get_dashboard_scope(user)
     except DashboardScopeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

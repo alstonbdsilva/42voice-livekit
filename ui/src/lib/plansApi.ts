@@ -161,6 +161,10 @@ export interface FinanceSummary {
     cost_change_percent: number | null;
     sales: number;
   };
+  /** What was actually charged per currency; `revenue_usd` uses the fixed super-admin rates. */
+  revenue_by_currency?: { currency: string; revenue: number; revenue_usd: number; sales: number; rate_to_usd: number | null }[];
+  /** Currencies with sales but no exchange rate: left out of the USD totals. */
+  unconverted_currencies?: string[];
   minutes: { sold: number; used: number; unused: number };
   monthly: { month: string; revenue: number; cost: number; profit: number; margin_percent: number | null }[];
   cost_by_service: { service: ServiceType; cost: number }[];

@@ -4,16 +4,19 @@ import { AlertTriangle, Menu, RefreshCw } from "lucide-react";
 import { usePathname } from "next/navigation";
 import React, { ReactNode } from "react";
 
+import { BillingBanner } from "@/components/billing/BillingBanner";
+import { MaintenanceBanner } from "@/components/layout/MaintenanceBanner";
+import { ActAsBanner } from "@/components/partner/ActAsBanner";
+import { PlanRequiredDialog } from "@/components/plans/PlanRequiredDialog";
 import ThemeToggle from "@/components/ThemeSwitcher";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { useAppConfig } from "@/context/AppConfigContext";
+import { BillingProvider } from "@/context/BillingContext";
 import { useHeader } from "@/context/HeaderContext";
 import { LeadFormsProvider } from "@/context/LeadFormsContext";
 
 import { AppSidebar } from "./AppSidebar";
-import { PlanRequiredDialog } from "@/components/plans/PlanRequiredDialog";
-
 import { NotificationBell } from "./NotificationBell";
 import { ProfileMenu } from "./ProfileMenu";
 
@@ -109,10 +112,14 @@ const AppLayout: React.FC<AppLayoutProps> = ({
     <SidebarProvider defaultOpen>
       {shouldShowSidebar ? (
         <LeadFormsProvider>
+         <BillingProvider>
           <div className="flex min-h-screen w-full">
             <AppSidebar />
             <SidebarInset className="flex-1">
               <BackendStatusBanner />
+              <MaintenanceBanner />
+              <ActAsBanner />
+              <BillingBanner />
               {!isWorkflowEditor && <AppHeader />}
               {/* Dynamic Global Page Header */}
               {headerData && (
@@ -166,6 +173,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({
               </main>
             </SidebarInset>
           </div>
+         </BillingProvider>
         </LeadFormsProvider>
       ) : (
         <div className="app-surface w-full flex-1">

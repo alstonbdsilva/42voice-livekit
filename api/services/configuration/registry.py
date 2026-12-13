@@ -317,7 +317,7 @@ GOOGLE_PROVIDER_MODEL_CONFIG = provider_model_config("Google")
 GROQ_PROVIDER_MODEL_CONFIG = provider_model_config("Groq")
 OPENROUTER_PROVIDER_MODEL_CONFIG = provider_model_config("Open Router")
 AZURE_OPENAI_PROVIDER_MODEL_CONFIG = provider_model_config("Azure OpenAI")
-VOICE42_PROVIDER_MODEL_CONFIG = provider_model_config("Voice42")
+VOICE42_PROVIDER_MODEL_CONFIG = provider_model_config("42Voice")
 AWS_BEDROCK_PROVIDER_MODEL_CONFIG = provider_model_config("AWS Bedrock")
 GOOGLE_VERTEX_PROVIDER_MODEL_CONFIG = provider_model_config("Google Vertex")
 OPENAI_REALTIME_PROVIDER_MODEL_CONFIG = provider_model_config("OpenAI")
@@ -1198,7 +1198,7 @@ class GoogleTTSConfiguration(BaseTTSConfiguration):
     model: str = Field(
         default="chirp_3_hd",
         description=(
-            "Google Cloud low-latency TTS engine. Voice42 maps this to Pipecat's "
+            "Google Cloud low-latency TTS engine. 42Voice maps this to Pipecat's "
             "streaming Google TTS service for Chirp 3 HD and Journey voices."
         ),
         json_schema_extra={
@@ -1280,7 +1280,7 @@ class Voice42TTSService(BaseTTSConfiguration):
     provider: Literal[ServiceProviders.VOICE42] = ServiceProviders.VOICE42
     model: str = Field(
         default="default",
-        description="Voice42 TTS tier.",
+        description="42Voice TTS tier.",
         json_schema_extra={"examples": VOICE42_TTS_MODELS},
     )
     voice: str = Field(
@@ -1886,7 +1886,7 @@ class Voice42STTService(BaseSTTConfiguration):
     provider: Literal[ServiceProviders.VOICE42] = ServiceProviders.VOICE42
     model: str = Field(
         default="default",
-        description="Voice42 STT tier.",
+        description="42Voice STT tier.",
         json_schema_extra={"examples": VOICE42_STT_MODELS},
     )
     language: str = Field(

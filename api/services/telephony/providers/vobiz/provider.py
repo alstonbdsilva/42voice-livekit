@@ -603,9 +603,9 @@ class VobizProvider(TelephonyProvider):
                             message = (
                                 "Vobiz indicates that this phone number is already "
                                 "attached to an application. To enable inbound calls "
-                                "in Voice42, review the phone number configuration in "
+                                "in 42Voice, review the phone number configuration in "
                                 "Vobiz and ensure that the number is attached to the "
-                                "Application ID configured in Voice42 "
+                                "Application ID configured in 42Voice "
                                 f"({self.application_id})."
                             )
                         elif response.status == 404:

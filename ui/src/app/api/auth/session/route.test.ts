@@ -8,11 +8,11 @@ vi.mock('next/headers', () => ({
   cookies: vi.fn(async () => cookieStore),
 }));
 
-import { OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
+import { OSS_REFRESH_COOKIE, OSS_TOKEN_COOKIE, OSS_USER_COOKIE } from '@/lib/auth/cookies';
 
 import { POST } from './route';
 
-function makeRequest(url: string, forwardedProto?: string) {
+function makeRequest(url: string, forwardedProto?: string, extra: Record<string, unknown> = {}) {
   const headers = new Headers({ 'content-type': 'application/json' });
   if (forwardedProto) {
     headers.set('x-forwarded-proto', forwardedProto);
@@ -20,7 +20,7 @@ function makeRequest(url: string, forwardedProto?: string) {
   return new NextRequest(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ token: 'tok-1', user: { id: 'u1' } }),
+    body: JSON.stringify({ token: 'tok-1', user: { id: 'u1' }, ...extra }),
   });
 }
 
@@ -40,7 +40,10 @@ describe('POST /api/auth/session', () => {
     const response = await POST(makeRequest('https://app.voice42.com/api/auth/session'));
 
     expect(response.status).toBe(200);
-    expect(cookieStore.set).toHaveBeenCalledTimes(2);
+    // token, user, and the refresh cookie (cleared: this login had none).
+    expect(cookieStore.set).toHaveBeenCalledTimes(3);
+    expect(cookieStore.set.mock.calls[2][0]).toBe(OSS_REFRESH_COOKIE);
+    expect(cookieStore.set.mock.calls[2][2].maxAge).toBe(0);
 
     const [tokenName, tokenValue, tokenOptions] = cookieStore.set.mock.calls[0];
     const [userName, userValue] = cookieStore.set.mock.calls[1];
@@ -54,6 +57,15 @@ describe('POST /api/auth/session', () => {
       path: '/',
       maxAge: 60 * 60 * 24 * 30,
     });
+  });
+
+  it('stores the refresh token httpOnly when the login returned one', async () => {
+    await POST(makeRequest('https://app.voice42.com/api/auth/session', undefined, { refresh_token: 'rt-1' }));
+
+    const [name, value, options] = cookieStore.set.mock.calls[2];
+    expect(name).toBe(OSS_REFRESH_COOKIE);
+    expect(value).toBe('rt-1');
+    expect(options).toMatchObject({ httpOnly: true, maxAge: 60 * 60 * 24 * 30 });
   });
 
   it('rejects a request with no token', async () => {

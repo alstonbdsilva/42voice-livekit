@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $EnvFile = '.env'
-$Registry = if ([string]::IsNullOrEmpty($env:REGISTRY)) { 'voice42-local' } else { $env:REGISTRY }
+$Registry = if ([string]::IsNullOrEmpty($env:REGISTRY)) { '42voice-local' } else { $env:REGISTRY }
 $EnableTelemetry = if ([string]::IsNullOrEmpty($env:ENABLE_TELEMETRY)) { 'true' } else { $env:ENABLE_TELEMETRY }
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
@@ -217,9 +217,9 @@ Write-Host 'This will run:'
 Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel up --build -d"
 Write-Host ''
 
-$answer = Read-Host 'Start Voice42 now? [Y/n]'
+$answer = Read-Host 'Start 42Voice now? [Y/n]'
 if ($answer -match '^[Nn]') {
-    Write-Host 'Voice42 was not started.'
+    Write-Host '42Voice was not started.'
     exit 0
 }
 

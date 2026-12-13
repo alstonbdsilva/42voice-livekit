@@ -3,8 +3,11 @@ from datetime import UTC, datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    CHAR,
     JSON,
+    BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Enum,
@@ -21,6 +24,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.orm import declarative_base, relationship
 
 from api.constants import DEFAULT_CAMPAIGN_RETRY_CONFIG
@@ -73,6 +77,12 @@ class UserModel(Base):
         back_populates="users",
     )
     is_superuser = Column(Boolean, default=False)
+    # Platform developer: above super admin (migration v42_022). Always a
+    # superuser too (ck_users_developer_is_superuser). Only another developer
+    # or `python -m api.scripts.developer_role` can set it.
+    is_developer = Column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     role = Column(
         String(32),
         nullable=False,
@@ -98,6 +108,11 @@ class UserModel(Base):
         server_default=text("true"),
         nullable=False,
     )
+    # Set when the user proved they own the email (code, OAuth, or backfill).
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
+    # Legacy (pre-session) JWTs issued before this moment are rejected. Set on
+    # password/email change and "sign out everywhere" (migration v42_021).
+    tokens_valid_after = Column(DateTime(timezone=True), nullable=True)
 
     @property
     def full_name(self) -> str:
@@ -120,6 +135,10 @@ class UserModel(Base):
             func.lower(email),
             unique=True,
             postgresql_where=text("email IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "NOT is_developer OR is_superuser IS TRUE",
+            name="ck_users_developer_is_superuser",
         ),
     )
 
@@ -154,8 +173,8 @@ class OrganizationModel(Base):
     org_type = Column(
         String(32),
         nullable=False,
-        default=OrganizationType.PARTNER.value,
-        server_default=text("'partner'"),
+        default=OrganizationType.CUSTOMER.value,
+        server_default=text("'customer'"),
     )
     created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     # False = partner disabled. Every non-superuser in this organization is
@@ -208,6 +227,14 @@ class OrganizationModel(Base):
     )
 
     price_per_second_usd = Column(Float, nullable=True)
+
+    # Partner link (v42_019): the partner org this client org belongs to.
+    partner_org_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    partner_linked_at = Column(DateTime(timezone=True), nullable=True)
+    commission_package_bps_override = Column(Integer, nullable=True)
+    commission_topup_bps_override = Column(Integer, nullable=True)
 
     # Relationships
     created_by_user = relationship(
@@ -1896,6 +1923,13 @@ class PlanModel(Base):
     stack = Column(JSON, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     sort_order = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    # package | topup; NULL = derive from payment kind (v42_019)
+    commission_category = Column(String(16), nullable=True)
+    # pack | subscription; interval one_time | month | year (v42_018 CHECKs the pair)
+    kind = Column(String(16), nullable=False, default="pack", server_default="pack")
+    interval = Column(
+        String(16), nullable=False, default="one_time", server_default="one_time"
+    )
     created_by_user_id = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -1987,4 +2021,646 @@ class PlanBlockedCallModel(Base):
 
     __table_args__ = (
         Index("ix_plan_blocked_calls_org_last", "organization_id", "last_at"),
+    )
+
+
+class AdminAuditLogModel(Base):
+    """Append-only record of privileged admin actions."""
+
+    __tablename__ = "admin_audit_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    occurred_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    actor_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    actor_role = Column(Text, nullable=True)
+    action = Column(Text, nullable=False)
+    target_type = Column(Text, nullable=False)
+    target_id = Column(BigInteger, nullable=False)
+    organization_id = Column(Integer, nullable=True)
+    before = Column(JSONB, nullable=True)
+    after = Column(JSONB, nullable=True)
+    reason = Column(Text, nullable=True)
+    ip = Column(INET, nullable=True)
+    user_agent = Column(Text, nullable=True)
+    request_id = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "ix_admin_audit_log_target",
+            "target_type",
+            "target_id",
+            text("occurred_at DESC"),
+        ),
+        Index("ix_admin_audit_log_actor", "actor_user_id", text("occurred_at DESC")),
+    )
+
+
+class AuthOtpChallengeModel(Base):
+    """One emailed sign-in / signup code. Single use, 10-minute life."""
+
+    __tablename__ = "auth_otp_challenges"
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    email = Column(Text, nullable=False)  # lowercased
+    purpose = Column(String(16), nullable=False)  # "signup" | "signin"
+    code_hash = Column(Text, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    max_attempts = Column(Integer, nullable=False, default=5, server_default=text("5"))
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    ip = Column(INET, nullable=True)
+    user_agent = Column(Text, nullable=True)
+    pending_name = Column(Text, nullable=True)
+    pending_password_hash = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_auth_otp_challenges_email_purpose",
+            "email",
+            "purpose",
+            text("created_at DESC"),
+        ),
+    )
+
+
+class UserIdentityModel(Base):
+    """A Google / Microsoft account linked to a user."""
+
+    __tablename__ = "user_identities"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider = Column(String(32), nullable=False)
+    provider_subject = Column(Text, nullable=False)
+    email = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "provider_subject", name="uq_user_identities_provider_subject"
+        ),
+    )
+
+
+class TrustedDeviceModel(Base):
+    """A browser a user chose to trust, so sign-in skips the emailed code
+    (migration v42_021). The browser holds the raw token in a cookie."""
+
+    __tablename__ = "trusted_devices"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_token_hash = Column(Text, nullable=False)
+    label = Column(String(128), nullable=True)
+    first_ip = Column(INET, nullable=True)
+    last_ip = Column(INET, nullable=True)
+    last_country = Column(String(2), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_trusted_devices_user_token", "user_id", "device_token_hash"),
+    )
+
+
+class UserSessionModel(Base):
+    """One refresh-token generation (migration v42_021).
+
+    Every refresh adds a row with the same family_id and marks the old row
+    replaced; presenting a replaced token again revokes the whole family.
+    ``id`` is the ``sid`` carried by access tokens minted with that row.
+    """
+
+    __tablename__ = "user_sessions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    trusted_device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("trusted_devices.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    refresh_token_hash = Column(Text, nullable=False, unique=True)
+    family_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    ip = Column(INET, nullable=True)
+    user_agent = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_used_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    replaced_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+# --- Billing (migration v42_018; design: billing-design.md section 2) --------
+# CHECK constraints live in the migration only.
+
+
+def _tz_now_col(nullable=False):
+    return Column(DateTime(timezone=True), nullable=nullable, server_default=func.now())
+
+
+class BillingAccountModel(Base):
+    """One row per org; also the per-org lock for every balance change."""
+
+    __tablename__ = "billing_accounts"
+
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    entity = Column(String(8), nullable=True)  # uk | in
+    country = Column(CHAR(2), nullable=True)
+    currency = Column(CHAR(3), nullable=True)
+    bound_at = Column(DateTime(timezone=True), nullable=True)
+    provider_customer_id = Column(Text, nullable=True)
+    livemode = Column(Boolean, nullable=True)
+    billing_name = Column(Text, nullable=True)
+    billing_address = Column(JSONB, nullable=True)
+    tax_id = Column(Text, nullable=True)
+    # trialing | active | past_due | read_only (cached copy)
+    status = Column(String(16), nullable=False, server_default="trialing")
+    status_changed_at = Column(DateTime(timezone=True), nullable=True)
+    trial_ends_at = Column(DateTime(timezone=True), nullable=True)
+    trial_denied_reason = Column(Text, nullable=True)
+    default_payment_method_id = Column(
+        Integer, ForeignKey("payment_methods.id", ondelete="SET NULL"), nullable=True
+    )
+    auto_topup_enabled = Column(Boolean, nullable=False, server_default=text("false"))
+    auto_topup_threshold_minutes = Column(Numeric(14, 3), nullable=True)
+    auto_topup_plan_price_id = Column(
+        Integer, ForeignKey("plan_prices.id", ondelete="SET NULL"), nullable=True
+    )
+    auto_topup_monthly_cap = Column(Integer, nullable=True)
+    auto_topup_failures = Column(Integer, nullable=False, server_default=text("0"))
+    region_flag = Column(Boolean, nullable=False, server_default=text("false"))
+    ledger_since = Column(DateTime(timezone=True), nullable=True)
+    created_at = _tz_now_col()
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class PlanPriceModel(Base):
+    """Immutable price of a plan in one currency; edits insert a new row."""
+
+    __tablename__ = "plan_prices"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    plan_id = Column(
+        Integer, ForeignKey("plans.id", ondelete="CASCADE"), nullable=False
+    )
+    currency = Column(CHAR(3), nullable=False)
+    amount_minor = Column(BigInteger, nullable=False)
+    active = Column(Boolean, nullable=False, server_default=text("true"))
+    provider_price_id = Column(Text, nullable=True)
+    provider_livemode = Column(Boolean, nullable=True)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        Index(
+            "uq_plan_prices_active",
+            "plan_id",
+            "currency",
+            unique=True,
+            postgresql_where=text("active"),
+        ),
+    )
+
+
+class PaymentMethodModel(Base):
+    """Display data of a saved payment method; never card numbers."""
+
+    __tablename__ = "payment_methods"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    provider = Column(String(16), nullable=False)
+    provider_pm_id = Column(Text, nullable=False)
+    livemode = Column(Boolean, nullable=False)
+    type = Column(String(32), nullable=False)
+    brand = Column(String(32), nullable=True)
+    last4 = Column(String(4), nullable=True)
+    exp_month = Column(Integer, nullable=True)
+    exp_year = Column(Integer, nullable=True)
+    fingerprint = Column(Text, nullable=True)
+    country = Column(CHAR(2), nullable=True)
+    status = Column(String(16), nullable=False, server_default="active")
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "provider_pm_id", name="uq_payment_methods_provider_pm"
+        ),
+        Index("ix_payment_methods_org", "organization_id"),
+    )
+
+
+class SubscriptionModel(Base):
+    __tablename__ = "subscriptions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    plan_id = Column(Integer, ForeignKey("plans.id"), nullable=False)
+    plan_price_id = Column(Integer, ForeignKey("plan_prices.id"), nullable=False)
+    provider = Column(String(16), nullable=False)
+    provider_subscription_id = Column(Text, nullable=False)
+    livemode = Column(Boolean, nullable=False)
+    # incomplete | active | past_due | canceled
+    status = Column(String(16), nullable=False)
+    current_period_start = Column(DateTime(timezone=True), nullable=True)
+    current_period_end = Column(DateTime(timezone=True), nullable=True)
+    cancel_at_period_end = Column(Boolean, nullable=False, server_default=text("false"))
+    canceled_at = Column(DateTime(timezone=True), nullable=True)
+    last_event_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider_subscription_id", name="uq_subscriptions_provider_sub"
+        ),
+        Index(
+            "uq_subscriptions_one_live_per_org",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("status IN ('active','past_due')"),
+        ),
+    )
+
+
+class PaymentModel(Base):
+    """Order and payment in one row; its id is the order id sent to gateways."""
+
+    __tablename__ = "payments"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    provider = Column(String(16), nullable=False)
+    livemode = Column(Boolean, nullable=False)
+    kind = Column(String(32), nullable=False)
+    plan_id = Column(Integer, ForeignKey("plans.id", ondelete="SET NULL"), nullable=True)
+    plan_price_id = Column(
+        Integer, ForeignKey("plan_prices.id", ondelete="SET NULL"), nullable=True
+    )
+    subscription_id = Column(
+        Integer, ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True
+    )
+    amount_minor = Column(BigInteger, nullable=False)
+    tax_minor = Column(BigInteger, nullable=False, server_default=text("0"))
+    currency = Column(CHAR(3), nullable=False)
+    status = Column(String(16), nullable=False, server_default="pending")
+    provider_checkout_id = Column(Text, nullable=True)
+    provider_payment_id = Column(Text, nullable=True)
+    provider_invoice_id = Column(Text, nullable=True)
+    invoice_number = Column(String(64), nullable=True)
+    invoice_url = Column(Text, nullable=True)
+    receipt_url = Column(Text, nullable=True)
+    payment_method_summary = Column(Text, nullable=True)
+    failure_code = Column(Text, nullable=True)
+    refunded_minor = Column(BigInteger, nullable=False, server_default=text("0"))
+    created_at = _tz_now_col()
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_payments_org_created", "organization_id", text("created_at DESC")),
+        Index(
+            "uq_payments_provider_payment",
+            "provider",
+            "provider_payment_id",
+            unique=True,
+            postgresql_where=text("provider_payment_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_payments_provider_invoice",
+            "provider",
+            "provider_invoice_id",
+            unique=True,
+            postgresql_where=text("provider_invoice_id IS NOT NULL"),
+        ),
+    )
+
+
+class LedgerGrantModel(Base):
+    """A lot of minutes. `remaining` is a cache of the ledger."""
+
+    __tablename__ = "ledger_grants"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    unit = Column(String(8), nullable=False, server_default="min")
+    amount = Column(Numeric(18, 3), nullable=False)
+    remaining = Column(Numeric(18, 3), nullable=False)
+    source = Column(String(16), nullable=False)
+    payment_id = Column(
+        UUID(as_uuid=True), ForeignKey("payments.id", ondelete="SET NULL"), nullable=True
+    )
+    subscription_id = Column(
+        Integer, ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        Index(
+            "ix_ledger_grants_org_expiry",
+            "organization_id",
+            "expires_at",
+            postgresql_where=text("remaining > 0"),
+        ),
+    )
+
+
+class LedgerTransactionModel(Base):
+    """Append-only (DB trigger rejects UPDATE/DELETE)."""
+
+    __tablename__ = "ledger_transactions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    kind = Column(String(16), nullable=False)
+    idempotency_key = Column(Text, nullable=False)
+    ref_type = Column(Text, nullable=True)
+    ref_id = Column(Text, nullable=True)
+    actor_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    memo = Column(Text, nullable=True)
+    meta = Column(JSONB, nullable=True)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_ledger_transactions_idem"),
+        Index("ix_ledger_transactions_org", "organization_id", "id"),
+    )
+
+
+class LedgerEntryModel(Base):
+    """Append-only; entries of one transaction sum to zero per unit (deferred trigger)."""
+
+    __tablename__ = "ledger_entries"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    txn_id = Column(BigInteger, ForeignKey("ledger_transactions.id"), nullable=False)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    account = Column(String(16), nullable=False)
+    unit = Column(String(8), nullable=False)
+    amount = Column(Numeric(18, 3), nullable=False)
+    grant_id = Column(BigInteger, ForeignKey("ledger_grants.id"), nullable=True)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        Index("ix_ledger_entries_org_account", "organization_id", "account", "id"),
+        Index("ix_ledger_entries_txn", "txn_id"),
+        Index(
+            "ix_ledger_entries_grant",
+            "grant_id",
+            postgresql_where=text("grant_id IS NOT NULL"),
+        ),
+    )
+
+
+class UsageReservationModel(Base):
+    __tablename__ = "usage_reservations"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    workflow_run_id = Column(Integer, nullable=False)
+    minutes = Column(Numeric(14, 3), nullable=False)
+    # held | settled | released
+    status = Column(String(16), nullable=False, server_default="held")
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = _tz_now_col()
+    settled_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("workflow_run_id", name="uq_usage_reservations_run"),
+        Index(
+            "ix_usage_reservations_org_held",
+            "organization_id",
+            postgresql_where=text("status = 'held'"),
+        ),
+    )
+
+
+class ProviderWebhookEventModel(Base):
+    __tablename__ = "provider_webhook_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    provider = Column(String(16), nullable=False)
+    event_id = Column(Text, nullable=False)
+    livemode = Column(Boolean, nullable=False)
+    type = Column(Text, nullable=False)
+    occurred_at = Column(DateTime(timezone=True), nullable=True)
+    payload = Column(JSONB, nullable=True)
+    # pending | processed | ignored | failed
+    status = Column(String(16), nullable=False, server_default="pending")
+    attempts = Column(Integer, nullable=False, server_default=text("0"))
+    last_error = Column(Text, nullable=True)
+    received_at = _tz_now_col()
+    processed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "event_id", name="uq_provider_webhook_events_event"
+        ),
+        Index("ix_provider_webhook_events_status", "status", "received_at"),
+    )
+
+
+class TrialGrantModel(Base):
+    """Abuse-lookup record of a granted trial."""
+
+    __tablename__ = "trial_grants"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    email_hash = Column(Text, nullable=False)
+    device_hash = Column(Text, nullable=True)
+    ip = Column(INET, nullable=True)
+    days = Column(Integer, nullable=False)
+    minutes = Column(Numeric(14, 3), nullable=False)
+    granted_at = _tz_now_col()
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", name="uq_trial_grants_org"),
+        UniqueConstraint("email_hash", name="uq_trial_grants_email_hash"),
+        Index("ix_trial_grants_device_hash", "device_hash"),
+    )
+
+
+class CommissionStatementModel(Base):
+    """A closed monthly commission statement (v42_019). Immutable except closed -> paid."""
+
+    __tablename__ = "commission_statements"
+
+    id = Column(Integer, primary_key=True)
+    partner_org_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False
+    )
+    period = Column(CHAR(7), nullable=False)
+    status = Column(String(16), nullable=False, default="closed", server_default="closed")
+    tier_name = Column(String(64), nullable=False)
+    revenue_gbp_minor = Column(BigInteger, nullable=False)
+    package_rate_bps = Column(Integer, nullable=False)
+    topup_rate_bps = Column(Integer, nullable=False)
+    override_applied = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    tiers = Column(JSONB, nullable=False)
+    fx_rates = Column(JSONB, nullable=False)
+    totals = Column(JSONB, nullable=False)
+    closed_at = _tz_now_col()
+    closed_by = Column(Integer, nullable=True)
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+    paid_by = Column(Integer, nullable=True)
+    paid_reference = Column(Text, nullable=True)
+    paid_note = Column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("partner_org_id", "period", name="uq_commission_statements_period"),
+        CheckConstraint("status IN ('closed','paid')", name="ck_commission_statements_status"),
+    )
+
+
+class CommissionAccrualModel(Base):
+    """One commission line: earn / clawback / reinstate / adjustment (v42_019)."""
+
+    __tablename__ = "commission_accruals"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    partner_org_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False
+    )
+    client_org_id = Column(Integer, nullable=False)  # no FK: survives org deletion
+    payment_id = Column(
+        UUID(as_uuid=True), ForeignKey("payments.id", ondelete="SET NULL"), nullable=True
+    )
+    kind = Column(String(16), nullable=False)
+    category = Column(String(16), nullable=False)
+    period = Column(CHAR(7), nullable=False)
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+    currency = Column(CHAR(3), nullable=False)
+    net_minor = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    gbp_minor = Column(BigInteger, nullable=True)
+    rate_bps = Column(Integer, nullable=True)
+    commission_minor = Column(BigInteger, nullable=True)
+    statement_id = Column(
+        Integer, ForeignKey("commission_statements.id", ondelete="RESTRICT"), nullable=True
+    )
+    voided_at = Column(DateTime(timezone=True), nullable=True)
+    memo = Column(Text, nullable=True)
+    idempotency_key = Column(Text, nullable=False)
+    created_at = _tz_now_col()
+
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_commission_accruals_idem"),
+        CheckConstraint(
+            "kind IN ('earn','clawback','reinstate','adjustment')",
+            name="ck_commission_accruals_kind",
+        ),
+        CheckConstraint("category IN ('package','topup')", name="ck_commission_accruals_category"),
+        Index(
+            "ix_commission_accruals_open",
+            "partner_org_id",
+            "period",
+            postgresql_where=text("statement_id IS NULL"),
+        ),
+        Index("ix_commission_accruals_statement", "statement_id"),
+        Index("ix_commission_accruals_payment", "payment_id"),
+    )
+
+
+class OrgMigrationLogModel(Base):
+    """Manifest of the partner-client migration, for rollback and audit (v42_019)."""
+
+    __tablename__ = "org_migration_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    batch_id = Column(UUID(as_uuid=True), nullable=False)
+    partner_org_id = Column(Integer, nullable=False)
+    client_user_id = Column(Integer, nullable=True)
+    client_org_id = Column(Integer, nullable=True)
+    table_name = Column(String(64), nullable=False)
+    row_pk = Column(Text, nullable=False)
+    action = Column(String(16), nullable=False)
+    old_value = Column(JSONB, nullable=True)
+    new_value = Column(JSONB, nullable=True)
+    created_at = _tz_now_col()
+    rolled_back_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('create_org','move','copy','rewrite','membership')",
+            name="ck_org_migration_log_action",
+        ),
+        Index("ix_org_migration_log_batch", "batch_id"),
+    )
+
+
+class OutboxEventModel(Base):
+    """Transactional outbox: written in the same transaction as the state change."""
+
+    __tablename__ = "outbox_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    event_id = Column(String(40), nullable=False, unique=True)  # evt_<uuid hex>
+    aggregate_type = Column(String(64), nullable=False)
+    aggregate_id = Column(String(64), nullable=False)
+    event_type = Column(String(64), nullable=False)
+    event_version = Column(Integer, nullable=False, server_default=text("1"))
+    source = Column(String(64), nullable=False)
+    payload = Column(JSONB, nullable=False)
+    organization_id = Column(Integer, nullable=True)
+    occurred_at = _tz_now_col()
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    attempts = Column(Integer, nullable=False, server_default=text("0"))
+
+    __table_args__ = (
+        Index(
+            "ix_outbox_events_unpublished",
+            "id",
+            postgresql_where=text("published_at IS NULL"),
+        ),
     )

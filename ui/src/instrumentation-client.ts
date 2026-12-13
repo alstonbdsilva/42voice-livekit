@@ -54,6 +54,20 @@ if (process.env.NEXT_PUBLIC_NODE_ENV !== 'development') {
   initSentry();
 }
 
+// The OAuth callback URL carries a one-time exchange code; never send it to analytics.
+const stripOAuthCode = <T extends { properties?: Record<string, unknown> } | null>(event: T): T => {
+  const props = event?.properties;
+  if (props) {
+    for (const key of ['$current_url', '$referrer']) {
+      const v = props[key];
+      if (typeof v === 'string' && v.includes('/auth/oauth/complete')) {
+        props[key] = v.split('?')[0];
+      }
+    }
+  }
+  return event;
+};
+
 // Initialize PostHog - prioritize NEXT_PUBLIC env vars, fallback to API
 const initPostHog = () => {
   const hasPublicConfig = process.env.NEXT_PUBLIC_POSTHOG_KEY;
@@ -68,6 +82,7 @@ const initPostHog = () => {
       capture_pageleave: true,
       capture_exceptions: true,
       cross_subdomain_cookie: true,
+      before_send: stripOAuthCode,
       debug: process.env.NEXT_PUBLIC_NODE_ENV === 'development',
     });
     console.log('PostHog initialized from NEXT_PUBLIC config');
@@ -84,6 +99,7 @@ const initPostHog = () => {
             capture_pageleave: true,
             capture_exceptions: true,
             cross_subdomain_cookie: true,
+            before_send: stripOAuthCode,
             debug: process.env.NEXT_PUBLIC_NODE_ENV === 'development',
           });
           console.log('PostHog initialized from API config');

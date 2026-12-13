@@ -6,9 +6,11 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
+from api.constants import ENVIRONMENT
 from api.db.base_client import BaseDBClient
 from api.db.models import (
     OrganizationModel,
+    PaymentModel,
     PlanBlockedCallModel,
     PlanModel,
     PlanPurchaseModel,
@@ -572,9 +574,38 @@ class PlanClient(BaseDBClient):
                     "amount_cents": p.amount_paid_cents
                     if p.amount_paid_cents is not None
                     else p.price_usd_cents,
+                    "currency": "USD",
                 }
                 for p in rows
-            ]
+            ] + await self._finance_payment_sales(session, since)
+
+    @staticmethod
+    async def _finance_payment_sales(session, since: datetime) -> list[dict[str, Any]]:
+        """Ledger-era sales (`payments`), net of refunds, in each payment's own
+        currency (minor units; the key stays `amount_cents` for the summary).
+        Test-mode gateway payments count only outside production."""
+        query = (
+            select(PaymentModel, PlanModel.name)
+            .join(PlanModel, PlanModel.id == PaymentModel.plan_id, isouter=True)
+            .where(
+                PaymentModel.status.in_(("succeeded", "refunded")),
+                PaymentModel.kind != "setup",
+                PaymentModel.amount_minor > 0,
+                PaymentModel.paid_at >= since,
+            )
+        )
+        if ENVIRONMENT not in ("local", "test", "development"):
+            query = query.where(PaymentModel.livemode.is_(True))
+        return [
+            {
+                "organization_id": p.organization_id,
+                "plan_name": name or p.kind,
+                "paid_at": p.paid_at,
+                "amount_cents": max(p.amount_minor - (p.refunded_minor or 0), 0),
+                "currency": (p.currency or "USD").upper(),
+            }
+            for p, name in (await session.execute(query)).all()
+        ]
 
     async def finance_runs(self, since: datetime) -> AsyncIterator[dict[str, Any]]:
         """The usage of every run since ``since``, streamed in batches."""

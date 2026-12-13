@@ -2,9 +2,20 @@ from api.db.account_deletion_client import AccountDeletionClient
 from api.db.agent_trigger_client import AgentTriggerClient
 from api.db.api_key_client import APIKeyClient
 from api.db.appointment_client import AppointmentClient
+from api.db.auth_client import AuthClient
+from api.db.auth_session_client import AuthSessionClient
+from api.db.billing_admin_client import BillingAdminClient
+from api.db.billing_client import BillingClient
+from api.db.billing_cutover_client import BillingCutoverClient
+from api.db.billing_events_client import BillingEventsClient
+from api.db.billing_ledger_client import BillingLedgerClient
+from api.db.billing_topup_client import BillingTopupClient
+from api.db.commission_admin_client import CommissionAdminClient
+from api.db.commission_client import CommissionClient
 from api.db.calendar_connection_client import CalendarConnectionClient
 from api.db.campaign_client import CampaignClient
 from api.db.dashboard_client import DashboardClient
+from api.db.developer_client import DeveloperClient
 from api.db.embed_token_client import EmbedTokenClient
 from api.db.folder_client import FolderClient
 from api.db.integration_client import IntegrationClient
@@ -13,6 +24,9 @@ from api.db.organization_client import OrganizationClient
 from api.db.organization_configuration_client import OrganizationConfigurationClient
 from api.db.organization_overview_client import OrganizationOverviewClient
 from api.db.organization_usage_client import OrganizationUsageClient
+from api.db.outbox_client import OutboxClient
+from api.db.partner_client import PartnerClient
+from api.db.partner_migration_client import PartnerMigrationClient
 from api.db.plan_client import PlanClient
 from api.db.reports_client import ReportsClient
 from api.db.telephony_configuration_client import TelephonyConfigurationClient
@@ -59,6 +73,20 @@ class DBClient(
     AccountDeletionClient,
     CalendarConnectionClient,
     PlanClient,
+    AuthClient,
+    AuthSessionClient,
+    BillingLedgerClient,
+    BillingClient,
+    BillingEventsClient,
+    BillingCutoverClient,
+    BillingAdminClient,
+    BillingTopupClient,
+    OutboxClient,
+    PartnerClient,
+    PartnerMigrationClient,
+    CommissionClient,
+    CommissionAdminClient,
+    DeveloperClient,
 ):
     """
     Unified database client that combines all specialized database operations.

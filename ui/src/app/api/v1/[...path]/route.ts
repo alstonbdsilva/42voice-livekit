@@ -75,12 +75,24 @@ async function proxyRequest(request: NextRequest) {
       headers: createRequestHeaders(request),
       body: await getRequestBody(request),
       cache: "no-store",
+      // Pass backend redirects (e.g. OAuth start -> provider) to the browser
+      // instead of following them server-side.
+      redirect: "manual",
     });
+
+    const headers = createResponseHeaders(response);
+    // A redirect to the backend's internal origin (e.g. FastAPI's trailing-slash
+    // redirect to http://api:8000/...) becomes a same-origin path the browser can reach.
+    const location = headers.get("location");
+    const backendOrigin = new URL(getServerBackendUrl()).origin;
+    if (location && location.startsWith(backendOrigin)) {
+      headers.set("location", location.slice(backendOrigin.length) || "/");
+    }
 
     return new Response(request.method === "HEAD" ? null : response.body, {
       status: response.status,
       statusText: response.statusText,
-      headers: createResponseHeaders(response),
+      headers,
     });
   } catch (error) {
     const message =

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, KeyRound, Loader2, Pencil, RefreshCw } from "lucide-react";
+import { ArrowLeft, KeyRound, Loader2, Pencil, RefreshCw, UserCog } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useState } from "react";
@@ -10,6 +10,7 @@ import { getUserHistoryApiV1SuperuserUsersUserIdHistoryGet } from "@/client/sdk.
 import type { UserHistoryResponse } from "@/client/types.gen";
 import { ActiveBadge } from "@/components/admin/AccountStatus";
 import { ChangePasswordDialog } from "@/components/admin/ChangePasswordDialog";
+import { PartnerChangeDialog } from "@/components/admin/PartnerChangeDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -32,6 +33,7 @@ export default function UserDetailPage({ params }: { params: Promise<{ id: strin
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [changingPassword, setChangingPassword] = useState(false);
+    const [promoting, setPromoting] = useState(false);
     // Only super admins can set another user's password.
     const isSuperAdmin = Boolean((user as { is_superuser?: boolean } | null)?.is_superuser);
 
@@ -147,6 +149,11 @@ export default function UserDetailPage({ params }: { params: Promise<{ id: strin
                     {isSuperAdmin && u.id !== (user as { id?: number } | null)?.id && (
                         <Button variant="outline" size="sm" onClick={() => setChangingPassword(true)} className={BTN}>
                             <KeyRound className="h-4 w-4 mr-2" /> Change Password
+                        </Button>
+                    )}
+                    {isSuperAdmin && u.role === "normal_user" && !u.is_superuser && (
+                        <Button variant="outline" size="sm" onClick={() => setPromoting(true)} className={BTN}>
+                            <UserCog className="h-4 w-4 mr-2" /> Promote to Partner
                         </Button>
                     )}
                     <Button variant="outline" size="sm" onClick={fetchHistory} className={BTN}>
@@ -298,6 +305,15 @@ export default function UserDetailPage({ params }: { params: Promise<{ id: strin
                     )}
                 </CardContent>
             </Card>
+
+            <PartnerChangeDialog
+                open={promoting}
+                onOpenChange={setPromoting}
+                mode="promote"
+                userId={u.id}
+                userLabel={u.email || `user #${u.id}`}
+                onChanged={fetchHistory}
+            />
 
             <ChangePasswordDialog
                 open={changingPassword}

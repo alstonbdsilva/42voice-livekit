@@ -1,8 +1,10 @@
-from datetime import datetime
+import os
+from datetime import UTC, datetime
 from typing import Any, Dict
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 from pydantic import BaseModel, Field
 
@@ -10,6 +12,9 @@ from api.db import db_client
 from api.db.models import UserModel, WorkflowRunTextSessionModel
 from api.enums import WorkflowRunMode
 from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.session import auth_error
+from api.services.billing.access import require_billing_write
+from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
@@ -103,19 +108,55 @@ def _revision_conflict_detail(e: Any) -> dict[str, Any]:
     }
 
 
+async def _enforce_daily_cap(user: UserModel) -> None:
+    """Per-org daily message cap (UTC day). Super admins are exempt; a Redis
+    outage fails open because text chat is free."""
+    org_id = user.selected_organization_id
+    if user.is_superuser or not org_id:
+        return
+    cap = int(os.getenv("TEXT_CHAT_DAILY_CAP", "200"))
+    key = f"text_chat_daily:{org_id}:{datetime.now(UTC):%Y%m%d}"
+    try:
+        redis = await rate_limiter._get_redis()
+        count = await redis.incr(key)
+        if count == 1:
+            await redis.expire(key, 2 * 86400)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Text chat daily cap check failed for org {}: {}", org_id, exc)
+        return
+    if count > cap:
+        raise auth_error(
+            429,
+            "text_chat_daily_cap",
+            f"Daily test chat limit of {cap} messages reached. Try again tomorrow.",
+        )
+
+
 async def _ensure_text_chat_quota(
     user: UserModel,
     workflow_id: int,
-    workflow_run_id: int,
+    workflow_run_id: int | None,
 ) -> None:
+    """Test text chat needs plan minutes (charged by elapsed time on
+    completion). Read-only orgs are blocked and each org has a daily message cap."""
+    await require_billing_write(user)  # 402 billing_read_only when enforced
     quota_result = await authorize_workflow_run_start(
         workflow_id=workflow_id,
         organization_id=user.selected_organization_id,
         workflow_run_id=workflow_run_id,
         actor_user=user,
+        reserve=False,
+        require_minutes=True,
     )
     if not quota_result.has_quota:
-        raise HTTPException(status_code=402, detail=quota_result.error_message)
+        # Typed code (e.g. model_keys_missing, plan_required) so the tester
+        # can show an inline message instead of a generic toast.
+        raise auth_error(
+            402,
+            getattr(quota_result, "error_code", None) or "quota_exceeded",
+            quota_result.error_message,
+        )
+    await _enforce_daily_cap(user)
 
 
 async def _load_text_session_or_404(
@@ -176,6 +217,8 @@ async def create_text_chat_session(
         )
         if not workflow:
             raise ValueError(f"Workflow with ID {workflow_id} not found")
+        # Gate before creating the run so refused attempts leave no orphan rows.
+        await _ensure_text_chat_quota(user, workflow_id, None)
         run_inputs = await prepare_workflow_run_inputs(
             db_client,
             workflow,
@@ -197,7 +240,6 @@ async def create_text_chat_session(
         raise HTTPException(status_code=404, detail=str(e))
 
     set_current_run_id(workflow_run.id)
-    await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
 
     annotations = {
         "tester": {

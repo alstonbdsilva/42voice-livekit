@@ -33,9 +33,10 @@ def test_create_user_request_optional_password():
     assert req.password is None
 
 
-def test_create_partner_user_request_optional_password():
-    req = CreatePartnerUserRequest(email="client@example.com")
-    assert req.password is None
+def test_create_partner_user_request_has_no_password():
+    # Partners can't choose a client's password; the client gets a temporary one by email.
+    req = CreatePartnerUserRequest(email="client@example.com", password="Chosen12345!")
+    assert not hasattr(req, "password")
 
 
 @pytest.mark.asyncio

@@ -2429,17 +2429,13 @@ async def test_text_chat_session_creation_rejects_quota_before_creating_run(
             )
 
     assert create_response.status_code == 402
-    assert create_response.json()["detail"] == "Quota exceeded"
+    assert create_response.json()["detail"]["message"] == "Quota exceeded"
     runs, total_count = await db_session.get_workflow_runs_by_workflow_id(
         workflow.id,
         organization_id=workflow.organization_id,
     )
-    assert total_count == 1
-    text_session = await db_session.get_workflow_run_text_session(
-        runs[0].id,
-        organization_id=workflow.organization_id,
-    )
-    assert text_session is None
+    assert total_count == 0
+    assert runs == []
 
 
 @pytest.mark.asyncio
@@ -2525,7 +2521,7 @@ async def test_text_chat_append_rejects_quota_without_mutating_session(
             assert session_response.status_code == 200
 
     session_payload = session_response.json()
-    assert append_response.json()["detail"] == "Quota exceeded on append"
+    assert append_response.json()["detail"]["message"] == "Quota exceeded on append"
     assert session_payload["revision"] == created["revision"]
     assert session_payload["session_data"]["turns"] == created["session_data"]["turns"]
     assert (

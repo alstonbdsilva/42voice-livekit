@@ -11,6 +11,7 @@ from api.db.models import UserModel
 from api.enums import WebhookCredentialType
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 
 router = APIRouter(prefix="/credentials")
 
@@ -136,7 +137,7 @@ async def list_credentials(
     return [build_credential_response(cred) for cred in credentials]
 
 
-@router.post("/")
+@router.post("/", dependencies=[Depends(require_billing_write)])
 async def create_credential(
     request: CreateCredentialRequest,
     user: UserModel = Depends(get_user),
@@ -209,7 +210,7 @@ async def get_credential(
     return build_credential_response(credential)
 
 
-@router.put("/{credential_uuid}")
+@router.put("/{credential_uuid}", dependencies=[Depends(require_billing_write)])
 async def update_credential(
     credential_uuid: str,
     request: UpdateCredentialRequest,

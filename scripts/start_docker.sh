@@ -2,7 +2,7 @@
 set -e
 
 ENV_FILE=".env"
-REGISTRY="${REGISTRY:-voice42-local}"
+REGISTRY="${REGISTRY:-42voice-local}"
 ENABLE_TELEMETRY="${ENABLE_TELEMETRY:-true}"
 
 fail() {
@@ -206,14 +206,14 @@ echo "  REGISTRY=$REGISTRY ENABLE_TELEMETRY=$ENABLE_TELEMETRY docker compose --p
 echo ""
 
 if [[ ! -t 0 ]]; then
-    echo "Run the command above from an interactive shell to start Voice42."
+    echo "Run the command above from an interactive shell to start 42Voice."
     exit 0
 fi
 
-read -r -p "Start Voice42 now? [Y/n]: " answer
+read -r -p "Start 42Voice now? [Y/n]: " answer
 case "$answer" in
     [Nn]*)
-        echo "Voice42 was not started."
+        echo "42Voice was not started."
         exit 0
         ;;
 esac

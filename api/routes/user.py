@@ -26,6 +26,7 @@ from api.services.agent_voice import (
     list_agent_voices,
 )
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.configuration.ai_model_configuration import (
     convert_legacy_ai_model_configuration_to_v2,
     get_resolved_ai_model_configuration,
@@ -59,6 +60,7 @@ router = APIRouter(prefix="/user")
 class AuthUserResponse(TypedDict):
     id: int
     is_superuser: bool
+    is_developer: bool
 
 
 class DefaultConfigurationsResponse(BaseModel):
@@ -128,6 +130,7 @@ async def get_auth_user(
     return {
         "id": user.id,
         "is_superuser": user.is_superuser,
+        "is_developer": bool(getattr(user, "is_developer", False)),
     }
 
 
@@ -384,7 +387,7 @@ async def get_api_keys(
     ]
 
 
-@router.post("/api-keys")
+@router.post("/api-keys", dependencies=[Depends(require_billing_write)])
 async def create_api_key(
     request: CreateAPIKeyRequest,
     user: UserModel = Depends(get_user),
@@ -431,7 +434,7 @@ async def archive_api_key(
     return {"success": True, "message": "API key archived successfully"}
 
 
-@router.put("/api-keys/{api_key_id}/reactivate")
+@router.put("/api-keys/{api_key_id}/reactivate", dependencies=[Depends(require_billing_write)])
 async def reactivate_api_key(
     api_key_id: int,
     user: UserModel = Depends(get_user),
@@ -560,8 +563,8 @@ async def get_voices(
         if not provider_voices:
             default_voices = {
                 "voice42": [
-                    VoiceInfo(voice_id="en-US-Standard-A", name="Voice42 Default (Female)", language="en-US", gender="female"),
-                    VoiceInfo(voice_id="en-US-Standard-B", name="Voice42 Default (Male)", language="en-US", gender="male"),
+                    VoiceInfo(voice_id="en-US-Standard-A", name="42Voice Default (Female)", language="en-US", gender="female"),
+                    VoiceInfo(voice_id="en-US-Standard-B", name="42Voice Default (Male)", language="en-US", gender="male"),
                 ],
                 "elevenlabs": [
                     VoiceInfo(voice_id="21m00Tcm4TlvDq8ikWAM", name="Rachel", language="en", gender="female"),

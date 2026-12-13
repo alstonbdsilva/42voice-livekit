@@ -7,11 +7,18 @@ from pydantic import BaseModel
 
 from api.routes.agent_stream import router as agent_stream_router
 from api.routes.auth import router as auth_router
+from api.routes.billing import router as billing_router
+from api.routes.billing_admin import router as billing_admin_router
+from api.routes.billing_payments import router as billing_payments_router
+from api.routes.billing_webhooks import router as billing_webhooks_router
 from api.routes.calendar import router as calendar_router
 from api.routes.calendar_connections import router as calendar_connections_router
 from api.routes.plans import router as plans_router
 from api.routes.dashboard import router as dashboard_router
+from api.routes.developer import platform_router
+from api.routes.developer import router as developer_router
 from api.routes.campaign import router as campaign_router
+from api.routes.commission_admin import router as commission_admin_router
 from api.routes.credentials import router as credentials_router
 from api.routes.email import router as email_router
 from api.routes.folder import router as folder_router
@@ -20,6 +27,8 @@ from api.routes.node_types import router as node_types_router
 from api.routes.organization import router as organization_router
 from api.routes.organization_usage import router as organization_usage_router
 from api.routes.partner import router as partner_router
+from api.routes.partner_clients import router as partner_clients_router
+from api.routes.partner_commission import router as partner_commission_router
 from api.routes.public_agent import router as public_agent_router
 from api.routes.public_download import router as public_download_router
 from api.routes.public_embed import router as public_embed_router
@@ -46,7 +55,12 @@ router = APIRouter(
 
 router.include_router(telephony_router)
 router.include_router(superuser_router)
+router.include_router(developer_router)
+router.include_router(platform_router)
 router.include_router(partner_router)
+router.include_router(partner_clients_router)
+router.include_router(partner_commission_router)
+router.include_router(commission_admin_router)
 router.include_router(workflow_router)
 router.include_router(workflow_text_chat_router)
 router.include_router(user_router)
@@ -74,6 +88,10 @@ router.include_router(agent_stream_router)
 router.include_router(calendar_router)
 router.include_router(calendar_connections_router)
 router.include_router(plans_router)
+router.include_router(billing_router)
+router.include_router(billing_payments_router)
+router.include_router(billing_webhooks_router)
+router.include_router(billing_admin_router)
 router.include_router(dashboard_router)
 router.include_router(email_router)
 
@@ -265,6 +283,12 @@ def prometheus_metrics(
         raise HTTPException(status_code=404, detail="Metrics are disabled")
     _verify_devops_secret(VOICE42_DEVOPS_SECRET, x_voice42_devops_secret)
     from prometheus_client import CONTENT_TYPE_LATEST
+
+    return Response(
+        runtime.render(),
+        media_type=CONTENT_TYPE_LATEST,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/calendar/book")

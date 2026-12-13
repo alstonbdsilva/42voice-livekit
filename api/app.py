@@ -3,6 +3,7 @@
 import sentry_sdk
 
 from api.constants import (
+    BILLING_COUNTRY_HEADER,
     CORS_ALLOWED_ORIGINS,
     DEPLOYMENT_MODE,
     ENABLE_TELEMETRY,
@@ -36,6 +37,7 @@ from api.constants import REDIS_URL
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
+from api.services.maintenance import MaintenanceMiddleware
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -54,6 +56,11 @@ mcp_app = mcp.http_app(path="/", stateless_http=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if ENVIRONMENT == "production" and not BILLING_COUNTRY_HEADER:
+        logger.warning(
+            "BILLING_COUNTRY_HEADER is unset: billing country cannot be verified, "
+            "so nobody can start paid billing and India (INR) pricing is unavailable."
+        )
     async with mcp_app.lifespan(app):
         # warmup arq pool
         await get_arq_redis()
@@ -92,8 +99,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Voice42 API",
-    description="API for the Voice42 app",
+    title="42Voice API",
+    description="API for the 42Voice app",
     version="1.0.0",
     openapi_url=f"{API_PREFIX}/openapi.json",
     lifespan=lifespan,
@@ -137,6 +144,10 @@ else:
         )
     cors_origins = CORS_ALLOWED_ORIGINS
     cors_allow_credentials = True
+
+# Added before CORS so CORS wraps it: a maintenance 503 still carries the CORS
+# headers and the browser can read it.
+app.add_middleware(MaintenanceMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

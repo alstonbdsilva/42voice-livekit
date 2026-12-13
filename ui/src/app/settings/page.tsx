@@ -11,6 +11,7 @@ import {
   updateProfileApiV1AuthMePut,
 } from "@/client/sdk.gen";
 import { ApiKeysSection } from "@/components/ApiKeysSection";
+import { DevicesAndSessionsSection } from "@/components/auth/DevicesAndSessionsSection";
 import { CalendarConnectionsSection } from "@/components/CalendarConnectionsSection";
 import { MCPSection } from "@/components/MCPSection";
 import ModelConfigurationV2 from "@/components/ModelConfigurationV2";
@@ -35,7 +36,7 @@ import { cn } from "@/lib/utils";
 type SettingsTab = "profile" | "preferences" | "calendar" | "models" | "developers" | "mcp" | "telemetry";
 
 function ProfileAndSecuritySection() {
-  const { user, getAccessToken } = useAuth();
+  const { user, getAccessToken, provider } = useAuth();
 
   // Profile state
   const [firstName, setFirstName] = useState("");
@@ -277,6 +278,8 @@ function ProfileAndSecuritySection() {
           </form>
         </CardContent>
       </Card>
+
+      {provider === "local" && <DevicesAndSessionsSection />}
     </div>
   );
 }

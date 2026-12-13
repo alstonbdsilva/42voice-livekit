@@ -16,6 +16,7 @@ from api.db import db_client
 from api.db.agent_trigger_client import TriggerPathConflictError
 from api.db.models import UserModel
 from api.db.workflow_template_client import WorkflowTemplateClient
+from api.services.billing.access import require_billing_write
 from api.services.workflow.template_generation import (
     WorkflowGenerationError,
     generate_workflow_from_description,
@@ -24,7 +25,6 @@ from api.enums import (
     CallType,
     PostHogEvent,
     StorageBackend,
-    UserRole,
     WorkflowRunMode,
     WorkflowStatus,
 )
@@ -37,6 +37,7 @@ from api.services.auth.depends import (
     get_user,
     get_user_for_workflow,
 )
+from api.services.auth.scope import user_id_scope
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
     WORKFLOW_PLATFORM_MODEL_CONFIGURATION_ID_KEY,
@@ -61,6 +62,7 @@ from api.services.mps_service_key_client import mps_service_key_client
 from api.services.posthog_client import capture_event
 from api.services.reports import generate_workflow_report_csv
 from api.services.storage import storage_fs
+from api.services.storage_keys import require_own_ambient_noise_key
 from api.services.workflow.configuration_policy import (
     ExternalPBXConfigurationDisabledError,
     WorkflowConfigurationNotFoundError,
@@ -99,15 +101,6 @@ from api.utils.recording_artifacts import (
 
 router = APIRouter(prefix="/workflow")
 
-
-def _user_id_scope(user: UserModel) -> Optional[int]:
-    """Return user_id for normal users (clients) to isolate their access.
-
-    Partner admins and superusers return None (allowing org-wide access).
-    """
-    if not user.is_superuser and getattr(user, "role", None) == UserRole.NORMAL_USER.value:
-        return user.id
-    return None
 
 
 class ValidateWorkflowResponse(BaseModel):
@@ -424,7 +417,7 @@ async def validate_workflow(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
 
@@ -479,6 +472,7 @@ def _transform_schema_errors(
         method="create_workflow",
         description="Create a new workflow from a workflow definition.",
     ),
+    dependencies=[Depends(require_billing_write)],
 )
 async def create_workflow(
     request: CreateWorkflowRequest, user: UserModel = Depends(get_user)
@@ -550,7 +544,7 @@ async def create_workflow(
     }
 
 
-@router.post("/create/template")
+@router.post("/create/template", dependencies=[Depends(require_billing_write)])
 async def create_workflow_from_template(
     request: CreateWorkflowTemplateRequest,
     user: UserModel = Depends(get_user),
@@ -670,7 +664,7 @@ async def get_workflow_count(
     """
     counts = await db_client.get_workflow_counts(
         organization_id=user.selected_organization_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
 
     return WorkflowCountResponse(
@@ -733,7 +727,7 @@ async def get_workflows(
                 await db_client.get_all_workflows_for_listing(
                     organization_id=user.selected_organization_id,
                     status=status_value,
-                    user_id=_user_id_scope(user),
+                    user_id=await user_id_scope(user),
                 )
             )
         workflows = all_workflows
@@ -742,7 +736,7 @@ async def get_workflows(
         workflows = await db_client.get_all_workflows_for_listing(
             organization_id=user.selected_organization_id,
             status=None,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
 
     # Get run counts for all workflows in a single query
@@ -781,7 +775,7 @@ async def get_workflow(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if workflow is None:
@@ -834,7 +828,7 @@ async def get_workflow_versions(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if workflow is None:
@@ -863,7 +857,7 @@ async def get_workflow_versions(
     ]
 
 
-@router.post("/{workflow_id}/publish")
+@router.post("/{workflow_id}/publish", dependencies=[Depends(require_billing_write)])
 async def publish_workflow(
     workflow_id: int,
     user: UserModel = Depends(get_user_for_workflow),
@@ -876,7 +870,7 @@ async def publish_workflow(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if workflow is None:
@@ -919,7 +913,7 @@ async def publish_workflow(
     }
 
 
-@router.post("/{workflow_id}/create-draft")
+@router.post("/{workflow_id}/create-draft", dependencies=[Depends(require_billing_write)])
 async def create_workflow_draft(
     workflow_id: int,
     user: UserModel = Depends(get_user_for_workflow),
@@ -930,7 +924,7 @@ async def create_workflow_draft(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if workflow is None:
@@ -970,14 +964,14 @@ async def get_workflows_summary(
                 await db_client.get_all_workflows(
                     organization_id=user.selected_organization_id,
                     status=status_value,
-                    user_id=_user_id_scope(user),
+                    user_id=await user_id_scope(user),
                 )
             )
     else:
         workflows = await db_client.get_all_workflows(
             organization_id=user.selected_organization_id,
             status=None,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
     return [
         WorkflowSummaryResponse(id=workflow.id, name=workflow.name)
@@ -985,7 +979,7 @@ async def get_workflows_summary(
     ]
 
 
-@router.put("/{workflow_id}/status")
+@router.put("/{workflow_id}/status", dependencies=[Depends(require_billing_write)])
 async def update_workflow_status(
     workflow_id: int,
     request: UpdateWorkflowStatusRequest,
@@ -1006,7 +1000,7 @@ async def update_workflow_status(
             workflow_id=workflow_id,
             status=request.status,
             organization_id=user.selected_organization_id,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
         run_count = await db_client.get_workflow_run_count(workflow.id)
         return {
@@ -1031,7 +1025,7 @@ async def update_workflow_status(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{workflow_id}/folder")
+@router.put("/{workflow_id}/folder", dependencies=[Depends(require_billing_write)])
 async def move_workflow_to_folder(
     workflow_id: int,
     request: MoveWorkflowToFolderRequest,
@@ -1058,7 +1052,7 @@ async def move_workflow_to_folder(
             workflow_id=workflow_id,
             folder_id=request.folder_id,
             organization_id=user.selected_organization_id,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -1080,6 +1074,7 @@ async def move_workflow_to_folder(
         method="update_workflow",
         description="Update a workflow's name and/or definition. Saves as a new draft.",
     ),
+    dependencies=[Depends(require_billing_write)],
 )
 async def update_workflow(
     workflow_id: int,
@@ -1129,7 +1124,7 @@ async def update_workflow(
         if workflow_definition:
             existing_workflow = await db_client.get_workflow(
                 workflow_id,
-                user_id=_user_id_scope(user),
+                user_id=await user_id_scope(user),
                 organization_id=user.selected_organization_id,
             )
             if existing_workflow:
@@ -1164,6 +1159,9 @@ async def update_workflow(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExternalPBXConfigurationDisabledError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        require_own_ambient_noise_key(
+            workflow_configurations, user.selected_organization_id
+        )
         if workflow_configurations and workflow_configurations.get(
             WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
         ):
@@ -1356,7 +1354,7 @@ async def update_workflow(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{workflow_id}/duplicate")
+@router.post("/{workflow_id}/duplicate", dependencies=[Depends(require_billing_write)])
 async def duplicate_workflow_endpoint(
     workflow_id: int,
     user: UserModel = Depends(get_user_for_workflow),
@@ -1365,7 +1363,7 @@ async def duplicate_workflow_endpoint(
     try:
         existing = await db_client.get_workflow(
             workflow_id,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
             organization_id=user.selected_organization_id,
         )
         if not existing:
@@ -1428,7 +1426,7 @@ async def create_workflow_run(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if not workflow:
@@ -1488,7 +1486,7 @@ async def get_workflow_run(
 ) -> WorkflowRunResponseSchema:
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if not workflow:
@@ -1634,7 +1632,7 @@ async def get_workflow_analytics(
 
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if not workflow:
@@ -1689,7 +1687,7 @@ async def get_workflow_runs(
     """
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if not workflow:
@@ -1756,7 +1754,7 @@ async def download_workflow_report(
     """Download a CSV report of completed runs for a workflow."""
     workflow = await db_client.get_workflow(
         workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if workflow is None:
@@ -1798,7 +1796,7 @@ async def get_workflow_templates() -> List[WorkflowTemplateResponse]:
     ]
 
 
-@router.post("/templates/duplicate")
+@router.post("/templates/duplicate", dependencies=[Depends(require_billing_write)])
 async def duplicate_workflow_template(
     request: DuplicateTemplateRequest, user: UserModel = Depends(get_user)
 ) -> WorkflowResponse:
@@ -1885,6 +1883,7 @@ class AmbientNoiseUploadResponse(BaseModel):
     "/ambient-noise/upload-url",
     response_model=AmbientNoiseUploadResponse,
     summary="Get a presigned URL to upload a custom ambient noise audio file",
+    dependencies=[Depends(require_billing_write)],
 )
 async def get_ambient_noise_upload_url(
     request: AmbientNoiseUploadRequest,
@@ -1893,7 +1892,7 @@ async def get_ambient_noise_upload_url(
     """Generate a presigned PUT URL for uploading a custom ambient noise file."""
     workflow = await db_client.get_workflow(
         request.workflow_id,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
         organization_id=user.selected_organization_id,
     )
     if not workflow:

@@ -453,6 +453,14 @@ export type AuthResponse = {
      */
     token: string;
     user: UserResponse;
+    /**
+     * Refresh Token
+     */
+    refresh_token?: string | null;
+    /**
+     * Expires In
+     */
+    expires_in?: number | null;
 };
 
 /**
@@ -467,6 +475,10 @@ export type AuthUserResponse = {
      * Is Superuser
      */
     is_superuser: boolean;
+    /**
+     * Is Developer
+     */
+    is_developer?: boolean;
 };
 
 /**
@@ -7371,6 +7383,10 @@ export type UserResponse = {
      * Must Change Password
      */
     must_change_password?: boolean;
+    /**
+     * Is Developer
+     */
+    is_developer?: boolean;
 };
 
 /**
@@ -15829,10 +15845,245 @@ export type SignupApiV1AuthSignupPostResponses = {
     /**
      * Successful Response
      */
-    200: AuthResponse;
+    200: OtpChallengeResponse & { verification_required: boolean };
 };
 
 export type SignupApiV1AuthSignupPostResponse = SignupApiV1AuthSignupPostResponses[keyof SignupApiV1AuthSignupPostResponses];
+
+/**
+ * OtpChallengeResponse
+ */
+export type OtpChallengeResponse = {
+    challenge_id: string;
+    expires_in: number;
+    resend_after: number;
+};
+
+/**
+ * OtpAuthResponse
+ */
+export type OtpAuthResponse = AuthResponse & { is_new_user: boolean };
+
+/**
+ * OtpRequiredResponse
+ *
+ * Password/OAuth was right but this browser is not trusted: verify the
+ * emailed code with /auth/otp/verify.
+ */
+export type OtpRequiredResponse = {
+    otp_required: true;
+    challenge_id: string;
+    expires_in: number;
+    resend_after: number;
+};
+
+/**
+ * TrustedDeviceResponse
+ */
+export type TrustedDeviceResponse = {
+    id: string;
+    label: string | null;
+    last_seen_at: string;
+    last_country: string | null;
+    current: boolean;
+};
+
+/**
+ * UserSessionResponse
+ */
+export type UserSessionResponse = {
+    id: string;
+    label: string;
+    ip: string | null;
+    last_used_at: string;
+    current: boolean;
+};
+
+export type ListDevicesApiV1AuthDevicesGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/devices';
+};
+
+export type ListDevicesApiV1AuthDevicesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<TrustedDeviceResponse>;
+};
+
+export type RevokeDeviceApiV1AuthDevicesDeviceIdDeleteData = {
+    body?: never;
+    path: {
+        device_id: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/devices/{device_id}';
+};
+
+export type RevokeDeviceApiV1AuthDevicesDeviceIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevokeDeviceApiV1AuthDevicesDeviceIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type ListSessionsApiV1AuthSessionsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/sessions';
+};
+
+export type ListSessionsApiV1AuthSessionsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<UserSessionResponse>;
+};
+
+export type RevokeSessionApiV1AuthSessionsSessionIdDeleteData = {
+    body?: never;
+    path: {
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/sessions/{session_id}';
+};
+
+export type RevokeSessionApiV1AuthSessionsSessionIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevokeSessionApiV1AuthSessionsSessionIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RevokeAllSessionsApiV1AuthSessionsRevokeAllPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/sessions/revoke-all';
+};
+
+export type RevokeAllSessionsApiV1AuthSessionsRevokeAllPostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type OtpStartApiV1AuthOtpStartPostData = {
+    body: { email: string; purpose: 'signup' | 'signin'; name?: string | null };
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/otp/start';
+};
+
+export type OtpStartApiV1AuthOtpStartPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type OtpStartApiV1AuthOtpStartPostError = OtpStartApiV1AuthOtpStartPostErrors[keyof OtpStartApiV1AuthOtpStartPostErrors];
+
+export type OtpStartApiV1AuthOtpStartPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OtpChallengeResponse;
+};
+
+export type OtpStartApiV1AuthOtpStartPostResponse = OtpStartApiV1AuthOtpStartPostResponses[keyof OtpStartApiV1AuthOtpStartPostResponses];
+
+export type OtpVerifyApiV1AuthOtpVerifyPostData = {
+    body: { challenge_id: string; code: string; trust_device?: boolean };
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/otp/verify';
+};
+
+export type OtpVerifyApiV1AuthOtpVerifyPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type OtpVerifyApiV1AuthOtpVerifyPostError = OtpVerifyApiV1AuthOtpVerifyPostErrors[keyof OtpVerifyApiV1AuthOtpVerifyPostErrors];
+
+export type OtpVerifyApiV1AuthOtpVerifyPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OtpAuthResponse;
+};
+
+export type OtpVerifyApiV1AuthOtpVerifyPostResponse = OtpVerifyApiV1AuthOtpVerifyPostResponses[keyof OtpVerifyApiV1AuthOtpVerifyPostResponses];
+
+export type OauthExchangeApiV1AuthOauthExchangePostData = {
+    body: { code: string };
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/oauth/exchange';
+};
+
+export type OauthExchangeApiV1AuthOauthExchangePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type OauthExchangeApiV1AuthOauthExchangePostError = OauthExchangeApiV1AuthOauthExchangePostErrors[keyof OauthExchangeApiV1AuthOauthExchangePostErrors];
+
+export type OauthExchangeApiV1AuthOauthExchangePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OtpAuthResponse | OtpRequiredResponse;
+};
+
+export type OauthExchangeApiV1AuthOauthExchangePostResponse = OauthExchangeApiV1AuthOauthExchangePostResponses[keyof OauthExchangeApiV1AuthOauthExchangePostResponses];
+
+export type OauthProvidersApiV1AuthOauthProvidersGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/oauth/providers';
+};
+
+export type OauthProvidersApiV1AuthOauthProvidersGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+};
+
+export type OauthProvidersApiV1AuthOauthProvidersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: { google: boolean; microsoft: boolean };
+};
+
+export type OauthProvidersApiV1AuthOauthProvidersGetResponse = OauthProvidersApiV1AuthOauthProvidersGetResponses[keyof OauthProvidersApiV1AuthOauthProvidersGetResponses];
 
 export type ForgotPasswordApiV1AuthForgotPasswordPostData = {
     body: { email: string };
@@ -15904,7 +16155,7 @@ export type LoginApiV1AuthLoginPostResponses = {
     /**
      * Successful Response
      */
-    200: AuthResponse;
+    200: AuthResponse | OtpRequiredResponse;
 };
 
 export type LoginApiV1AuthLoginPostResponse = LoginApiV1AuthLoginPostResponses[keyof LoginApiV1AuthLoginPostResponses];
@@ -16846,6 +17097,43 @@ export type AdminSetUserPasswordData = {
     url: '/api/v1/superuser/users/{user_id}/password';
 };
 
+/**
+ * Reason recorded in the audit log for a partner promotion or demotion.
+ */
+export type PartnerChangeRequest = {
+    reason: string;
+};
+
+export type PromoteToPartnerApiV1SuperuserUsersUserIdPromoteToPartnerPostData = {
+    body: PartnerChangeRequest;
+    path: {
+        user_id: number;
+    };
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/superuser/users/{user_id}/promote-to-partner';
+};
+
+export type PromoteToPartnerApiV1SuperuserUsersUserIdPromoteToPartnerPostResponses = {
+    200: UserDetailResponse;
+};
+
+export type DemoteToClientApiV1SuperuserUsersUserIdDemoteToClientPostData = {
+    body: PartnerChangeRequest;
+    path: {
+        user_id: number;
+    };
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/superuser/users/{user_id}/demote-to-client';
+};
+
+export type DemoteToClientApiV1SuperuserUsersUserIdDemoteToClientPostResponses = {
+    200: UserDetailResponse;
+};
+
 export type UpdateUserData = {
     body: UpdateUserRequest;
     path: {
@@ -17037,4 +17325,1116 @@ export type GetDashboardOverviewData = {
         Authorization?: string | null;
     };
     url: '/api/v1/dashboard/overview';
+};
+
+// ---- Billing (hand-added: the backend in docker is too old to regenerate from).
+// Replace with generated output on the next `npm run generate-client`. The
+// invoices and auto-topup endpoints are slice 12 and may not exist yet.
+
+export type BillingMinutes = { available: number; reserved: number; next_expiry: string | null };
+
+export type BillingTrial = { active: boolean; ends_at: string | null; minutes_total: number; minutes_left: number };
+
+export type BillingStateSubscription = {
+    id: number;
+    status: string;
+    plan_id: number;
+    current_period_end: string | null;
+    cancel_at_period_end: boolean;
+};
+
+export type BillingAutoTopup = {
+    supported: boolean;
+    enabled: boolean;
+    threshold_minutes: number | null;
+    plan_price_id: number | null;
+    monthly_cap: number | null;
+};
+
+export type BillingState = {
+    status: string;
+    can_start_runs: boolean;
+    can_write: boolean;
+    minutes: BillingMinutes;
+    trial: BillingTrial | null;
+    trial_denied_reason: string | null;
+    subscription: BillingStateSubscription | null;
+    country: string | null;
+    detected_country: string | null;
+    currency: string;
+    country_locked: boolean;
+    provider: string;
+    default_payment_method: { id: number; type: string; brand: string | null; last4: string | null } | null;
+    auto_topup: BillingAutoTopup;
+    action_url: string | null;
+};
+
+export type BillingPlan = {
+    plan_id: number;
+    plan_price_id: number;
+    name: string;
+    description: string | null;
+    kind: string;
+    interval: string | null;
+    minutes: number;
+    validity_days: number | null;
+    price: { amount_minor: number; currency: string };
+};
+
+export type BillingPlans = {
+    currency: string;
+    country: string | null;
+    detected_country: string | null;
+    country_source: 'account' | 'ip' | 'default';
+    plans: Array<BillingPlan>;
+};
+
+export type BillingProfileRequest = {
+    country: string;
+    name?: string | null;
+    address?: { [key: string]: unknown } | null;
+    tax_id?: string | null;
+};
+
+export type BillingCheckoutResponse = { order_id: string; checkout_url: string };
+
+export type BillingOrder = {
+    order_id: string;
+    status: string;
+    kind: string;
+    minutes_granted: number;
+    invoice_url: string | null;
+};
+
+export type BillingSubscription = {
+    status: string;
+    plan: { id: number; name: string | null };
+    price: { amount_minor: number; currency: string } | null;
+    current_period_end: string | null;
+    cancel_at_period_end: boolean;
+    provider: string;
+};
+
+export type BillingPaymentMethod = {
+    id: number;
+    type: string;
+    brand: string | null;
+    last4: string | null;
+    exp_month: number | null;
+    exp_year: number | null;
+    is_default: boolean;
+};
+
+export type BillingLedgerEntry = {
+    id: number;
+    created_at: string;
+    kind: string;
+    minutes_delta: number;
+    ref_type: string | null;
+    ref_id: string | null;
+    memo: string | null;
+};
+
+export type BillingLedgerPage = { entries: Array<BillingLedgerEntry>; next_cursor: number | null };
+
+export type BillingInvoice = {
+    payment_id: string;
+    paid_at: string | null;
+    amount_minor: number;
+    tax_minor: number;
+    currency: string;
+    description: string | null;
+    invoice_number: string | null;
+    invoice_url: string | null;
+};
+
+export type BillingAutoTopupRequest = {
+    enabled: boolean;
+    threshold_minutes: number | null;
+    plan_price_id: number | null;
+    monthly_cap: number | null;
+};
+
+export type GetStateApiV1BillingStateGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/state';
+};
+
+export type GetStateApiV1BillingStateGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetStateApiV1BillingStateGetError = GetStateApiV1BillingStateGetErrors[keyof GetStateApiV1BillingStateGetErrors];
+
+export type GetStateApiV1BillingStateGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingState;
+};
+
+export type GetStateApiV1BillingStateGetResponse = GetStateApiV1BillingStateGetResponses[keyof GetStateApiV1BillingStateGetResponses];
+
+export type GetPlansApiV1BillingPlansGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/plans';
+};
+
+export type GetPlansApiV1BillingPlansGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetPlansApiV1BillingPlansGetError = GetPlansApiV1BillingPlansGetErrors[keyof GetPlansApiV1BillingPlansGetErrors];
+
+export type GetPlansApiV1BillingPlansGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingPlans;
+};
+
+export type GetPlansApiV1BillingPlansGetResponse = GetPlansApiV1BillingPlansGetResponses[keyof GetPlansApiV1BillingPlansGetResponses];
+
+export type PutProfileApiV1BillingProfilePutData = {
+    body: BillingProfileRequest;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/profile';
+};
+
+export type PutProfileApiV1BillingProfilePutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutProfileApiV1BillingProfilePutError = PutProfileApiV1BillingProfilePutErrors[keyof PutProfileApiV1BillingProfilePutErrors];
+
+export type PutProfileApiV1BillingProfilePutResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingState;
+};
+
+export type PutProfileApiV1BillingProfilePutResponse = PutProfileApiV1BillingProfilePutResponses[keyof PutProfileApiV1BillingProfilePutResponses];
+
+export type PostCheckoutApiV1BillingCheckoutPostData = {
+    body: { plan_price_id: number };
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/checkout';
+};
+
+export type PostCheckoutApiV1BillingCheckoutPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PostCheckoutApiV1BillingCheckoutPostError = PostCheckoutApiV1BillingCheckoutPostErrors[keyof PostCheckoutApiV1BillingCheckoutPostErrors];
+
+export type PostCheckoutApiV1BillingCheckoutPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingCheckoutResponse;
+};
+
+export type PostCheckoutApiV1BillingCheckoutPostResponse = PostCheckoutApiV1BillingCheckoutPostResponses[keyof PostCheckoutApiV1BillingCheckoutPostResponses];
+
+export type GetOrderApiV1BillingOrdersOrderIdGetData = {
+    body?: never;
+    path: { order_id: string };
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/orders/{order_id}';
+};
+
+export type GetOrderApiV1BillingOrdersOrderIdGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetOrderApiV1BillingOrdersOrderIdGetError = GetOrderApiV1BillingOrdersOrderIdGetErrors[keyof GetOrderApiV1BillingOrdersOrderIdGetErrors];
+
+export type GetOrderApiV1BillingOrdersOrderIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingOrder;
+};
+
+export type GetOrderApiV1BillingOrdersOrderIdGetResponse = GetOrderApiV1BillingOrdersOrderIdGetResponses[keyof GetOrderApiV1BillingOrdersOrderIdGetResponses];
+
+export type GetSubscriptionApiV1BillingSubscriptionGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/subscription';
+};
+
+export type GetSubscriptionApiV1BillingSubscriptionGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSubscriptionApiV1BillingSubscriptionGetError = GetSubscriptionApiV1BillingSubscriptionGetErrors[keyof GetSubscriptionApiV1BillingSubscriptionGetErrors];
+
+export type GetSubscriptionApiV1BillingSubscriptionGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingSubscription | null;
+};
+
+export type GetSubscriptionApiV1BillingSubscriptionGetResponse = GetSubscriptionApiV1BillingSubscriptionGetResponses[keyof GetSubscriptionApiV1BillingSubscriptionGetResponses];
+
+export type CancelSubscriptionApiV1BillingSubscriptionCancelPostData = {
+    body?: { at_period_end?: true } | null;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/subscription/cancel';
+};
+
+export type CancelSubscriptionApiV1BillingSubscriptionCancelPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CancelSubscriptionApiV1BillingSubscriptionCancelPostError = CancelSubscriptionApiV1BillingSubscriptionCancelPostErrors[keyof CancelSubscriptionApiV1BillingSubscriptionCancelPostErrors];
+
+export type CancelSubscriptionApiV1BillingSubscriptionCancelPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingSubscription;
+};
+
+export type CancelSubscriptionApiV1BillingSubscriptionCancelPostResponse = CancelSubscriptionApiV1BillingSubscriptionCancelPostResponses[keyof CancelSubscriptionApiV1BillingSubscriptionCancelPostResponses];
+
+export type ResumeSubscriptionApiV1BillingSubscriptionResumePostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/subscription/resume';
+};
+
+export type ResumeSubscriptionApiV1BillingSubscriptionResumePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResumeSubscriptionApiV1BillingSubscriptionResumePostError = ResumeSubscriptionApiV1BillingSubscriptionResumePostErrors[keyof ResumeSubscriptionApiV1BillingSubscriptionResumePostErrors];
+
+export type ResumeSubscriptionApiV1BillingSubscriptionResumePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingSubscription;
+};
+
+export type ResumeSubscriptionApiV1BillingSubscriptionResumePostResponse = ResumeSubscriptionApiV1BillingSubscriptionResumePostResponses[keyof ResumeSubscriptionApiV1BillingSubscriptionResumePostResponses];
+
+export type ListPaymentMethodsApiV1BillingPaymentMethodsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/payment-methods';
+};
+
+export type ListPaymentMethodsApiV1BillingPaymentMethodsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListPaymentMethodsApiV1BillingPaymentMethodsGetError = ListPaymentMethodsApiV1BillingPaymentMethodsGetErrors[keyof ListPaymentMethodsApiV1BillingPaymentMethodsGetErrors];
+
+export type ListPaymentMethodsApiV1BillingPaymentMethodsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<BillingPaymentMethod>;
+};
+
+export type ListPaymentMethodsApiV1BillingPaymentMethodsGetResponse = ListPaymentMethodsApiV1BillingPaymentMethodsGetResponses[keyof ListPaymentMethodsApiV1BillingPaymentMethodsGetResponses];
+
+export type SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/payment-methods/setup';
+};
+
+export type SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostError = SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostErrors[keyof SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostErrors];
+
+export type SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingCheckoutResponse;
+};
+
+export type SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostResponse = SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostResponses[keyof SetupPaymentMethodApiV1BillingPaymentMethodsSetupPostResponses];
+
+export type SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostData = {
+    body?: never;
+    path: { method_id: number };
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/payment-methods/{method_id}/default';
+};
+
+export type SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostError = SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostErrors[keyof SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostErrors];
+
+export type SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<BillingPaymentMethod>;
+};
+
+export type SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostResponse = SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostResponses[keyof SetDefaultPaymentMethodApiV1BillingPaymentMethodsMethodIdDefaultPostResponses];
+
+export type DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteData = {
+    body?: never;
+    path: { method_id: number };
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/payment-methods/{method_id}';
+};
+
+export type DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteError = DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteErrors[keyof DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteErrors];
+
+export type DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteResponse = DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteResponses[keyof DeletePaymentMethodApiV1BillingPaymentMethodsMethodIdDeleteResponses];
+
+export type GetLedgerApiV1BillingLedgerGetData = {
+    body?: never;
+    path?: never;
+    query?: { cursor?: number | null; limit?: number };
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/ledger';
+};
+
+export type GetLedgerApiV1BillingLedgerGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLedgerApiV1BillingLedgerGetError = GetLedgerApiV1BillingLedgerGetErrors[keyof GetLedgerApiV1BillingLedgerGetErrors];
+
+export type GetLedgerApiV1BillingLedgerGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingLedgerPage;
+};
+
+export type GetLedgerApiV1BillingLedgerGetResponse = GetLedgerApiV1BillingLedgerGetResponses[keyof GetLedgerApiV1BillingLedgerGetResponses];
+
+export type GetInvoicesApiV1BillingInvoicesGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/invoices';
+};
+
+export type GetInvoicesApiV1BillingInvoicesGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetInvoicesApiV1BillingInvoicesGetError = GetInvoicesApiV1BillingInvoicesGetErrors[keyof GetInvoicesApiV1BillingInvoicesGetErrors];
+
+export type GetInvoicesApiV1BillingInvoicesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<BillingInvoice>;
+};
+
+export type GetInvoicesApiV1BillingInvoicesGetResponse = GetInvoicesApiV1BillingInvoicesGetResponses[keyof GetInvoicesApiV1BillingInvoicesGetResponses];
+
+export type GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetData = {
+    body?: never;
+    path: { payment_id: string };
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/invoices/{payment_id}/pdf';
+};
+
+export type GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetError = GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetErrors[keyof GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetErrors];
+
+export type GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Blob;
+};
+
+export type GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetResponse = GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetResponses[keyof GetInvoicePdfApiV1BillingInvoicesPaymentIdPdfGetResponses];
+
+export type PutAutoTopupApiV1BillingAutoTopupPutData = {
+    body: BillingAutoTopupRequest;
+    path?: never;
+    query?: never;
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/billing/auto-topup';
+};
+
+export type PutAutoTopupApiV1BillingAutoTopupPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutAutoTopupApiV1BillingAutoTopupPutError = PutAutoTopupApiV1BillingAutoTopupPutErrors[keyof PutAutoTopupApiV1BillingAutoTopupPutErrors];
+
+export type PutAutoTopupApiV1BillingAutoTopupPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingState;
+};
+
+export type PutAutoTopupApiV1BillingAutoTopupPutResponse = PutAutoTopupApiV1BillingAutoTopupPutResponses[keyof PutAutoTopupApiV1BillingAutoTopupPutResponses];
+
+// ---- Billing slice 16 (super-admin billing UI): hand-written to match api/routes/billing_admin.py; replace with `npm run generate-client` ----
+
+export type BillingAdminTrialSettings = {
+    enabled: boolean;
+    days: number;
+    minutes: number;
+    max_per_ip_per_day: number;
+    blocked_email_domains: Array<string>;
+};
+
+export type BillingAdminFlags = {
+    ledger_reads?: boolean;
+    read_only_enforced?: boolean;
+};
+
+export type BillingAdminSettings = {
+    trial: BillingAdminTrialSettings;
+    /**
+     * currency -> country codes; null until first saved; anything unlisted is USD
+     */
+    regions: {
+        [key: string]: Array<string>;
+    } | null;
+    flags: BillingAdminFlags;
+    /**
+     * currency -> USD per 1 unit; fixed rates for the finance USD total
+     */
+    fx_rates?: {
+        [key: string]: number;
+    };
+};
+
+export type BillingAdminSettingsBody = {
+    trial?: Partial<BillingAdminTrialSettings> | null;
+    regions?: {
+        [key: string]: Array<string>;
+    } | null;
+    flags?: BillingAdminFlags | null;
+    fx_rates?: {
+        [key: string]: number;
+    } | null;
+};
+
+export type BillingAdminPrice = {
+    id?: number;
+    currency: string;
+    amount_minor: number;
+};
+
+export type BillingAdminPlan = {
+    id: number;
+    name: string;
+    description: string | null;
+    minutes: number;
+    validity_days: number;
+    kind: 'pack' | 'subscription';
+    interval: 'one_time' | 'month' | 'year';
+    is_active: boolean;
+    sort_order: number;
+    prices: Array<BillingAdminPrice>;
+};
+
+export type BillingAdminPlanBody = {
+    name: string;
+    description?: string | null;
+    minutes: number;
+    validity_days?: number;
+    kind?: 'pack' | 'subscription';
+    interval?: 'one_time' | 'month' | 'year';
+    is_active?: boolean;
+    sort_order?: number;
+    prices?: Array<{ currency: string; amount_minor: number }>;
+};
+
+export type BillingAdminLedgerEntry = {
+    id: number;
+    created_at: string;
+    kind: string;
+    minutes_delta: number;
+    ref_type?: string | null;
+    ref_id?: string | null;
+    memo?: string | null;
+};
+
+export type BillingAdminLot = {
+    id: string | number;
+    amount: number;
+    remaining: number;
+    source: string;
+    expires_at: string | null;
+    revoked_at: string | null;
+};
+
+export type BillingAdminOrgPayment = {
+    id: string;
+    kind: string;
+    status: string;
+    amount_minor: number;
+    currency: string;
+    refunded_minor: number;
+    created_at: string | null;
+};
+
+export type BillingAdminOrgView = {
+    account: {
+        country: string | null;
+        currency: string | null;
+        entity: string | null;
+        status: string | null;
+        trial_ends_at: string | null;
+        trial_denied_reason: string | null;
+        bound_at: string | null;
+        ledger_since: string | null;
+    };
+    state: {
+        status: string;
+        available: number;
+        minutes_remaining: number;
+        held: number;
+        has_paid: boolean;
+        next_expiry: string | null;
+    };
+    lots: Array<BillingAdminLot>;
+    ledger: Array<BillingAdminLedgerEntry>;
+    payments: Array<BillingAdminOrgPayment>;
+    subscription: {
+        id: string | number;
+        status: string;
+        current_period_end: string | null;
+    } | null;
+};
+
+export type BillingAdminAdjustBody = {
+    /**
+     * must be > 0 (grants a lot; clawback is not supported by the backend)
+     */
+    minutes: number;
+    expires_at?: string | null;
+    reason: string;
+    /**
+     * 8-64 chars; reuse the same key to make a retry a no-op
+     */
+    idempotency_key: string;
+};
+
+export type BillingAdminAdjustResult = {
+    applied: boolean;
+    grant_id?: string | number | null;
+    [key: string]: unknown;
+};
+
+export type BillingAdminExtendTrialBody = {
+    days?: number | null;
+    minutes?: number | null;
+    reason: string;
+    idempotency_key: string;
+};
+
+export type BillingAdminExtendTrialResult = BillingAdminAdjustResult & {
+    trial_ends_at: string;
+};
+
+export type BillingAdminWebhookEvent = {
+    id: number;
+    provider: string;
+    event_id: string;
+    type: string | null;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    received_at: string | null;
+};
+
+export type BillingAdminRetryResult = {
+    outcome: string;
+};
+
+export type BillingAdminPaymentRow = {
+    id: string;
+    organization_id: number | null;
+    provider: string;
+    kind: string;
+    status: string;
+    failure_code: string | null;
+    amount_minor: number;
+    currency: string;
+    created_at: string | null;
+};
+
+export type BillingAdminClearReviewBody = {
+    status: 'succeeded' | 'failed';
+    reason: string;
+};
+
+export type BillingAdminClearReviewResult = {
+    id: string;
+    status: string;
+};
+
+export type BillingAdminCutoverResult = {
+    accounts_stamped: number;
+    purchases_marked_legacy: number;
+};
+
+export type BillingAdminInvariants = {
+    clean: boolean;
+    /**
+     * Check name (B-E) -> offending refs; empty lists = clean
+     */
+    checks: {
+        [key: string]: Array<string>;
+    };
+};
+
+type BillingAdminHeaders = {
+    headers?: {
+        Authorization?: string | null;
+    };
+};
+
+export type GetSettingsApiV1BillingAdminSettingsGetData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/settings';
+};
+
+export type GetSettingsApiV1BillingAdminSettingsGetResponses = {
+    200: BillingAdminSettings;
+};
+
+export type PutSettingsApiV1BillingAdminSettingsPutData = BillingAdminHeaders & {
+    body: BillingAdminSettingsBody;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/settings';
+};
+
+export type PutSettingsApiV1BillingAdminSettingsPutResponses = {
+    200: BillingAdminSettings;
+};
+
+export type ListPlansApiV1BillingAdminPlansGetData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/plans';
+};
+
+export type ListPlansApiV1BillingAdminPlansGetResponses = {
+    200: Array<BillingAdminPlan>;
+};
+
+export type CreatePlanApiV1BillingAdminPlansPostData = BillingAdminHeaders & {
+    body: BillingAdminPlanBody;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/plans';
+};
+
+export type CreatePlanApiV1BillingAdminPlansPostResponses = {
+    201: BillingAdminPlan;
+};
+
+export type UpdatePlanApiV1BillingAdminPlansPlanIdPutData = BillingAdminHeaders & {
+    body: BillingAdminPlanBody;
+    path: { plan_id: number; };
+    query?: never;
+    url: '/api/v1/billing/admin/plans/{plan_id}';
+};
+
+export type UpdatePlanApiV1BillingAdminPlansPlanIdPutResponses = {
+    200: BillingAdminPlan;
+};
+
+export type StartLedgerApiV1BillingAdminCutoverStartLedgerPostData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/cutover/start-ledger';
+};
+
+export type StartLedgerApiV1BillingAdminCutoverStartLedgerPostResponses = {
+    200: BillingAdminCutoverResult;
+};
+
+export type InvariantsApiV1BillingAdminInvariantsGetData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/billing/admin/invariants';
+};
+
+export type InvariantsApiV1BillingAdminInvariantsGetResponses = {
+    200: BillingAdminInvariants;
+};
+
+export type OrgViewApiV1BillingAdminOrgsOrgIdGetData = BillingAdminHeaders & {
+    body?: never;
+    path: { org_id: number; };
+    query?: never;
+    url: '/api/v1/billing/admin/orgs/{org_id}';
+};
+
+export type OrgViewApiV1BillingAdminOrgsOrgIdGetResponses = {
+    200: BillingAdminOrgView;
+};
+
+export type AdjustApiV1BillingAdminOrgsOrgIdAdjustPostData = BillingAdminHeaders & {
+    body: BillingAdminAdjustBody;
+    path: { org_id: number; };
+    query?: never;
+    url: '/api/v1/billing/admin/orgs/{org_id}/adjust';
+};
+
+export type AdjustApiV1BillingAdminOrgsOrgIdAdjustPostResponses = {
+    200: BillingAdminAdjustResult;
+};
+
+export type ExtendTrialApiV1BillingAdminOrgsOrgIdExtendTrialPostData = BillingAdminHeaders & {
+    body: BillingAdminExtendTrialBody;
+    path: { org_id: number; };
+    query?: never;
+    url: '/api/v1/billing/admin/orgs/{org_id}/extend-trial';
+};
+
+export type ExtendTrialApiV1BillingAdminOrgsOrgIdExtendTrialPostResponses = {
+    200: BillingAdminExtendTrialResult;
+};
+
+export type WebhookEventsApiV1BillingAdminWebhookEventsGetData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: { status?: string | null; limit?: number; };
+    url: '/api/v1/billing/admin/webhook-events';
+};
+
+export type WebhookEventsApiV1BillingAdminWebhookEventsGetResponses = {
+    200: Array<BillingAdminWebhookEvent>;
+};
+
+export type RetryWebhookEventApiV1BillingAdminWebhookEventsEventIdRetryPostData = BillingAdminHeaders & {
+    body?: never;
+    path: { event_id: number; };
+    query?: never;
+    url: '/api/v1/billing/admin/webhook-events/{event_id}/retry';
+};
+
+export type RetryWebhookEventApiV1BillingAdminWebhookEventsEventIdRetryPostResponses = {
+    200: BillingAdminRetryResult;
+};
+
+export type PaymentsNeedingAttentionApiV1BillingAdminPaymentsGetData = BillingAdminHeaders & {
+    body?: never;
+    path?: never;
+    query?: { status?: 'failed' | 'needs_review'; limit?: number; };
+    url: '/api/v1/billing/admin/payments';
+};
+
+export type PaymentsNeedingAttentionApiV1BillingAdminPaymentsGetResponses = {
+    200: Array<BillingAdminPaymentRow>;
+};
+
+export type ClearReviewApiV1BillingAdminPaymentsPaymentIdClearReviewPostData = BillingAdminHeaders & {
+    body: BillingAdminClearReviewBody;
+    path: { payment_id: string; };
+    query?: never;
+    url: '/api/v1/billing/admin/payments/{payment_id}/clear-review';
+};
+
+export type ClearReviewApiV1BillingAdminPaymentsPaymentIdClearReviewPostResponses = {
+    200: BillingAdminClearReviewResult;
+};
+
+export type DeveloperUser = {
+    id: number;
+    email: string | null;
+    name: string | null;
+    role: string;
+    is_superuser: boolean;
+    is_developer: boolean;
+    is_active: boolean;
+    created_at: string | null;
+};
+
+export type DeveloperGrantRequest = {
+    grant: boolean;
+    reason: string;
+};
+
+export type DeveloperStatusRequest = {
+    is_active: boolean;
+    reason: string;
+};
+
+export type DeveloperConflictDetail = {
+    code: string;
+    message: string;
+};
+
+export type MaintenanceFeature = {
+    key: string;
+    label: string;
+    description: string;
+    disabled: boolean;
+    message: string | null;
+};
+
+export type MaintenanceState = {
+    enabled: boolean;
+    message: string | null;
+    features: Array<MaintenanceFeature>;
+    updated_at: string | null;
+    updated_by_user_id: number | null;
+};
+
+export type MaintenanceUpdateRequest = {
+    enabled: boolean;
+    message: string | null;
+    features: Record<string, { disabled: boolean; message: string | null }>;
+    reason: string | null;
+};
+
+export type PlatformStatus = {
+    maintenance: boolean;
+    message: string | null;
+    disabled_features: Array<{ key: string; label: string; message: string | null }>;
+};
+
+export type DeveloperAuditLogItem = {
+    id: number;
+    occurred_at: string;
+    actor_user_id: number;
+    actor_email: string | null;
+    actor_role: string | null;
+    action: string;
+    target_type: string;
+    target_id: number;
+    target_email: string | null;
+    before: { [key: string]: unknown } | null;
+    after: { [key: string]: unknown } | null;
+    reason: string | null;
+    ip: string | null;
+};
+
+export type DeveloperAuditLogResponse = {
+    items: Array<DeveloperAuditLogItem>;
+    total: number;
+};
+
+export type DeveloperLogItem = {
+    ts: string;
+    level: string;
+    message: string;
+    source: string | null;
+    run_id: string | null;
+    exception: string | null;
+    process: string | null;
+};
+
+export type DeveloperLogsResponse = {
+    items: Array<DeveloperLogItem>;
+};
+
+type DeveloperAuthHeaders = {
+    headers?: {
+        Authorization?: string | null;
+    };
+};
+
+export type ListDeveloperUsersData = {
+    body?: never;
+    query?: {
+        q?: string | null;
+    };
+    url: '/api/v1/developer/users';
+} & DeveloperAuthHeaders;
+
+export type SetDeveloperSuperuserData = {
+    body: DeveloperGrantRequest;
+    path: {
+        user_id: number;
+    };
+    url: '/api/v1/developer/users/{user_id}/superuser';
+} & DeveloperAuthHeaders;
+
+export type SetDeveloperDeveloperData = {
+    body: DeveloperGrantRequest;
+    path: {
+        user_id: number;
+    };
+    url: '/api/v1/developer/users/{user_id}/developer';
+} & DeveloperAuthHeaders;
+
+export type SetDeveloperUserStatusData = {
+    body: DeveloperStatusRequest;
+    path: {
+        user_id: number;
+    };
+    url: '/api/v1/developer/users/{user_id}/status';
+} & DeveloperAuthHeaders;
+
+export type GetMaintenanceData = {
+    body?: never;
+    url: '/api/v1/developer/maintenance';
+} & DeveloperAuthHeaders;
+
+export type PutMaintenanceData = {
+    body: MaintenanceUpdateRequest;
+    url: '/api/v1/developer/maintenance';
+} & DeveloperAuthHeaders;
+
+export type ListDeveloperAuditLogsData = {
+    body?: never;
+    query?: {
+        limit?: number;
+        offset?: number;
+        action?: string | null;
+    };
+    url: '/api/v1/developer/audit-logs';
+} & DeveloperAuthHeaders;
+
+export type ListDeveloperLogsData = {
+    body?: never;
+    query?: {
+        level?: string;
+        limit?: number;
+    };
+    url: '/api/v1/developer/logs';
+} & DeveloperAuthHeaders;
+
+export type GetPlatformStatusData = {
+    body?: never;
+    url: '/api/v1/platform/status';
 };

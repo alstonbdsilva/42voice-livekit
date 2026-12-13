@@ -2,9 +2,9 @@ import json
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from api.db import db_client
 from api.db.models import UserModel
@@ -124,6 +124,15 @@ async def impersonate(
                     "One of 'provider_user_id', 'user_id', or 'email' must be provided."
                 ),
             )
+
+    # Nobody impersonates a developer: it would hand a super admin the role
+    # above their own.
+    impersonated = await db_client.get_user_by_provider_id(provider_user_id)
+    if impersonated is not None and getattr(impersonated, "is_developer", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Developer accounts cannot be impersonated.",
+        )
 
     # ------------------------------------------------------------------
     # Call Stack Auth to create the impersonation session
@@ -300,7 +309,7 @@ async def _build_partner_response(org) -> PartnerResponse:
 
     if not partner_admin:
         for u in users:
-            if getattr(u, "is_superuser", False) or getattr(u, "role", None) == UserRole.SUPERUSER.value:
+            if getattr(u, "is_superuser", False) or getattr(u, "role", None) == UserRole.SUPERADMIN.value:
                 partner_admin = u
                 break
 
@@ -308,13 +317,7 @@ async def _build_partner_response(org) -> PartnerResponse:
         partner_admin = users[0]
 
     if not partner_admin:
-        async with db_client.async_session() as session:
-            from sqlalchemy import select
-            from api.db.models import UserModel
-            res = await session.execute(
-                select(UserModel).where(UserModel.is_superuser == True).order_by(UserModel.id.asc()).limit(1)
-            )
-            partner_admin = res.scalar_one_or_none()
+        partner_admin = await db_client.get_first_superuser()
 
     admin_email = partner_admin.email if partner_admin else None
     admin_name = getattr(partner_admin, "full_name", None) or getattr(partner_admin, "name", None) if partner_admin else None
@@ -332,11 +335,8 @@ async def _build_partner_response(org) -> PartnerResponse:
     else:
         display_name = f"Partner #{org.id}"
 
-    # Only count client / normal users
-    client_users = [
-        u for u in users
-        if not u.is_superuser and getattr(u, "role", None) == UserRole.NORMAL_USER.value
-    ]
+    # Only count client / normal users (linked client orgs + legacy members)
+    client_users = await db_client.get_partner_clients(org.id)
 
     return PartnerResponse(
         id=org.id,
@@ -395,22 +395,13 @@ async def create_partner(
     # Create partner organization
     org_provider_id = f"partner_{admin_user.provider_id}"
     organization, _ = await db_client.get_or_create_organization_by_provider_id(
-        org_provider_id=org_provider_id, user_id=admin_user.id
+        org_provider_id=org_provider_id,
+        user_id=admin_user.id,
+        org_type=OrganizationType.PARTNER.value,
     )
 
     # Update organization attributes
-    async with db_client.async_session() as session:
-        from sqlalchemy import update
-        from api.db.models import OrganizationModel
-        await session.execute(
-            update(OrganizationModel)
-            .where(OrganizationModel.id == organization.id)
-            .values(
-                org_type=OrganizationType.PARTNER.value,
-                created_by_user_id=admin_user.id,
-            )
-        )
-        await session.commit()
+    await db_client.set_organization_partner_attributes(organization.id, admin_user.id)
 
     # Link user to organization
     await db_client.add_user_to_organization(admin_user.id, organization.id)
@@ -438,10 +429,12 @@ async def list_partners(
     user: UserModel = Depends(get_admin_user),
 ) -> List[PartnerResponse]:
     """List Partner Organizations with user count."""
-    from api.enums import UserRole
+    from api.enums import OrganizationType, UserRole
     orgs = await db_client.get_all_organizations()
     result = []
     for org in orgs:
+        if org.org_type != OrganizationType.PARTNER.value:
+            continue
         if not user.is_superuser and user.role == UserRole.PARTNER_ADMIN.value:
             if org.id != user.selected_organization_id and org.created_by_user_id != user.id:
                 continue
@@ -468,12 +461,9 @@ async def get_partner_detail(
 
     partner_res = await _build_partner_response(org)
 
-    # Fetch clients of this org
-    users = await db_client.get_organization_users(org.id)
+    # Clients: users of orgs linked to this partner (plus legacy members)
     clients = []
-    for u in users:
-        if u.is_superuser or getattr(u, "role", None) == UserRole.PARTNER_ADMIN.value:
-            continue
+    for u, client_org in await db_client.get_partner_clients(org.id):
         clients.append(
             UserDetailResponse(
                 id=u.id,
@@ -483,8 +473,8 @@ async def get_partner_detail(
                 name=getattr(u, "full_name", None) or getattr(u, "name", None),
                 provider_id=u.provider_id,
                 role=getattr(u, "role", None) or UserRole.NORMAL_USER.value,
-                organization_id=org.id,
-                organization_name=org.provider_id,
+                organization_id=client_org.id,
+                organization_name=client_org.provider_id,
                 is_superuser=u.is_superuser or False,
                 is_active=getattr(u, "is_active", True) is not False,
                 created_at=u.created_at,
@@ -637,6 +627,7 @@ async def update_partner(
     partner_id: int,
     request: UpdatePartnerRequest,
     user: UserModel = Depends(get_admin_user),
+    http_request: Request = None,
 ) -> PartnerResponse:
     """Update a Partner Organization and/or its Partner Admin details."""
     from api.enums import UserRole
@@ -653,35 +644,60 @@ async def update_partner(
     if org.created_by_user_id:
         partner_admin = await db_client.get_user_by_id(org.created_by_user_id)
 
+    if (
+        partner_admin
+        and getattr(partner_admin, "is_developer", False)
+        and partner_admin.id != user.id
+    ):
+        # Changing a developer's email is a takeover path (reset link).
+        partner_admin = None
+
+    if (
+        partner_admin
+        and request.admin_email
+        and request.admin_email.strip().lower() != (partner_admin.email or "").lower()
+    ):
+        _require_developer_for_super_admin_target(partner_admin, user, "email")
+
     if partner_admin and (request.admin_email or request.admin_name or request.first_name or request.last_name or request.admin_first_name or request.admin_last_name):
-        async with db_client.async_session() as session:
-            from sqlalchemy import update
-            from api.db.models import UserModel
-            values = {}
-            if request.admin_email:
-                values["email"] = request.admin_email.strip()
-            first = request.admin_first_name or request.first_name
-            if first is not None:
-                values["first_name"] = first.strip()
-            last = request.admin_last_name or request.last_name
-            if last is not None:
-                values["last_name"] = last.strip()
-            if request.admin_name:
-                values["name"] = request.admin_name.strip()
+        values = {}
+        if request.admin_email:
+            values["email"] = request.admin_email.strip()
+        first = request.admin_first_name or request.first_name
+        if first is not None:
+            values["first_name"] = first.strip()
+        last = request.admin_last_name or request.last_name
+        if last is not None:
+            values["last_name"] = last.strip()
+        if request.admin_name:
+            values["name"] = request.admin_name.strip()
 
-            first_val = values.get("first_name", partner_admin.first_name)
-            last_val = values.get("last_name", partner_admin.last_name)
-            parts = [p for p in [first_val, last_val] if p and p.strip()]
-            if parts and "name" not in values:
-                values["name"] = " ".join(parts).strip()
+        first_val = values.get("first_name", partner_admin.first_name)
+        last_val = values.get("last_name", partner_admin.last_name)
+        parts = [p for p in [first_val, last_val] if p and p.strip()]
+        if parts and "name" not in values:
+            values["name"] = " ".join(parts).strip()
 
-            if values:
-                await session.execute(
-                    update(UserModel)
-                    .where(UserModel.id == partner_admin.id)
-                    .values(**values)
-                )
-                await session.commit()
+        email_changed = (
+            "email" in values and values["email"].lower() != (partner_admin.email or "").lower()
+        )
+        await db_client.update_user_fields(
+            partner_admin.id,
+            audit=_audit(
+                user,
+                "user.email_changed",
+                http_request,
+                before={"email": partner_admin.email},
+                after={"email": values["email"]},
+            )
+            if email_changed
+            else None,
+            **values,
+        )
+        if email_changed:
+            from api.services.auth.user_sessions import revoke_everything
+
+            await revoke_everything(partner_admin.id)
 
     return await _build_partner_response(org)
 
@@ -737,6 +753,12 @@ async def delete_partner(
             detail="You cannot delete the organization you are currently signed in to",
         )
 
+    if await db_client.count_partner_client_orgs(partner_id):
+        raise _conflict(
+            "partner_has_clients",
+            "Partner still has clients; move or remove them first.",
+        )
+
     try:
         await db_client.delete_organization_account(partner_id, reassign_to=user.id)
     except Exception as exc:
@@ -758,6 +780,7 @@ async def set_user_status(
     """Disable or re-enable a user account. Data is kept."""
     # Partner admins can only reach users in their own organization.
     target = await _get_manageable_user(user_id, current_user)
+    _refuse_partner_client_takeover(current_user)
     if target.is_superuser:
         raise HTTPException(
             status_code=403, detail="Superuser accounts cannot be disabled"
@@ -844,11 +867,47 @@ class AdminSetPasswordResponse(BaseModel):
     temporary_password: Optional[str] = None
 
 
+def _require_developer_for_super_admin_target(target, current_user, what: str) -> None:
+    """Only a developer may reset the password or change the email of a super admin."""
+    if getattr(target, "is_superuser", False) and not getattr(
+        current_user, "is_developer", False
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only a developer can change a super admin's {what}",
+        )
+
+
+def _audit(
+    actor: UserModel, action: str, http_request: Optional[Request], before=None, after=None
+) -> dict:
+    """admin_audit_log columns for a user-account change (never any secret)."""
+    if getattr(actor, "is_developer", False):
+        role = "developer"
+    elif getattr(actor, "is_superuser", False):
+        role = "super_admin"
+    else:
+        role = getattr(actor, "role", None)
+    client = http_request.client if http_request is not None else None
+    headers = http_request.headers if http_request is not None else {}
+    return {
+        "actor_user_id": actor.id,
+        "actor_role": role,
+        "action": action,
+        "before": before,
+        "after": after,
+        "ip": client.host if client else None,
+        "user_agent": headers.get("user-agent"),
+        "request_id": headers.get("x-request-id"),
+    }
+
+
 @router.post("/users/{user_id}/password", response_model=AdminSetPasswordResponse)
 async def admin_set_user_password(
     user_id: int,
     request: AdminSetPasswordRequest,
     current_user: UserModel = Depends(get_superuser),
+    http_request: Request = None,
 ) -> AdminSetPasswordResponse:
     """Set a new password for any other user and email it to them (super admin only).
 
@@ -860,10 +919,16 @@ async def admin_set_user_password(
     target = await db_client.get_user_by_id(user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
+    _require_developer_for_super_admin_target(target, current_user, "password")
     if target.id == current_user.id:
         raise HTTPException(
             status_code=400,
             detail="Use Profile & Security to change your own password",
+        )
+    if getattr(target, "is_developer", False):
+        # Setting a developer's password would be a way to become one.
+        raise HTTPException(
+            status_code=403, detail="A developer's password cannot be set here"
         )
     if not target.email:
         raise HTTPException(
@@ -873,8 +938,16 @@ async def admin_set_user_password(
 
     password = request.password or generate_temporary_password()
     await db_client.set_user_password(
-        target.id, hash_password(password), must_change_password=True
+        target.id,
+        hash_password(password),
+        must_change_password=True,
+        audit=_audit(
+            current_user, "user.password_reset", http_request, after={"reset": True}
+        ),
     )
+    from api.services.auth.user_sessions import revoke_everything
+
+    await revoke_everything(target.id)
 
     sent = await send_admin_password_change_email(
         to_email=target.email,
@@ -944,6 +1017,20 @@ class UserHistoryResponse(BaseModel):
     calendar_connections: List[UserCalendarConnection] = []
 
 
+def _refuse_partner_client_takeover(current_user: UserModel) -> None:
+    """Partners never manage a client's login, status or billing (partner-design D4)."""
+    from api.enums import UserRole
+
+    if not current_user.is_superuser and current_user.role == UserRole.PARTNER_ADMIN.value:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "partner_cannot_manage_client_account",
+                "message": "Only a super admin can change a client's email or status.",
+            },
+        )
+
+
 async def _get_manageable_user(user_id: int, current_user: UserModel):
     """Fetch a client user, enforcing partner-admin org scoping."""
     from api.enums import UserRole
@@ -952,7 +1039,10 @@ async def _get_manageable_user(user_id: int, current_user: UserModel):
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     if not current_user.is_superuser and current_user.role == UserRole.PARTNER_ADMIN.value:
-        if target.selected_organization_id != current_user.selected_organization_id:
+        # The partner's own legacy org, or a client org linked to this partner.
+        if not await db_client.is_partner_client_user(
+            current_user.selected_organization_id, target.id
+        ):
             raise HTTPException(
                 status_code=403,
                 detail="Partner admins can only access users in their own organization",
@@ -1013,24 +1103,119 @@ async def update_user(
     user_id: int,
     request: UpdateUserRequest,
     current_user: UserModel = Depends(get_admin_user),
+    http_request: Request = None,
 ) -> UserDetailResponse:
     """Update a client user's email and name."""
     target = await _get_manageable_user(user_id, current_user)
     if target.is_superuser:
-        raise HTTPException(status_code=403, detail="Superuser accounts cannot be edited here")
+        if request.email:
+            _require_developer_for_super_admin_target(target, current_user, "email")
+        if not getattr(current_user, "is_developer", False) or getattr(
+            target, "is_developer", False
+        ):
+            raise HTTPException(status_code=403, detail="Superuser accounts cannot be edited here")
 
     if request.email:
+        _refuse_partner_client_takeover(current_user)
         existing = await db_client.get_user_by_email(request.email)
         if existing and existing.id != user_id:
             raise HTTPException(status_code=409, detail="Email already registered")
 
+    email_changed = bool(
+        request.email and request.email.strip().lower() != (target.email or "").lower()
+    )
     updated = await db_client.update_user_profile(
         user_id,
         email=request.email or None,
         first_name=request.first_name,
         last_name=request.last_name,
+        audit=_audit(
+            current_user,
+            "user.email_changed",
+            http_request,
+            before={"email": target.email},
+            after={"email": request.email.strip().lower()} if email_changed else None,
+        )
+        if email_changed
+        else None,
     )
+    if email_changed:
+        from api.services.auth.user_sessions import revoke_everything
+
+        await revoke_everything(user_id)
     return await _build_user_detail(updated)
+
+
+class PartnerChangeRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("reason must not be blank")
+        return v
+
+
+def _conflict(code: str, message: str) -> HTTPException:
+    # Same {"code", "message"} detail shape as routes/public_embed_chat.py.
+    return HTTPException(status_code=409, detail={"code": code, "message": message})
+
+
+async def _change_partner_status(
+    user_id: int,
+    body: PartnerChangeRequest,
+    http_request: Request,
+    actor: UserModel,
+    *,
+    to_partner: bool,
+) -> UserDetailResponse:
+    from api.db.organization_client import PartnerStatusConflict
+
+    if not await db_client.get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail="User not found")
+
+    try:
+        updated = await db_client.set_user_partner_status(
+            user_id,
+            to_partner=to_partner,
+            actor_user_id=actor.id,
+            actor_role=actor.role,
+            reason=body.reason,
+            ip=http_request.client.host if http_request.client else None,
+            user_agent=http_request.headers.get("user-agent"),
+            request_id=http_request.headers.get("x-request-id"),
+        )
+    except PartnerStatusConflict as exc:
+        raise _conflict(exc.code, exc.message) from exc
+    return await _build_user_detail(updated)
+
+
+@router.post("/users/{user_id}/promote-to-partner", response_model=UserDetailResponse)
+async def promote_to_partner(
+    user_id: int,
+    body: PartnerChangeRequest,
+    http_request: Request,
+    current_user: UserModel = Depends(get_superuser),
+) -> UserDetailResponse:
+    """Promote a client who owns their own customer org to partner admin."""
+    return await _change_partner_status(
+        user_id, body, http_request, current_user, to_partner=True
+    )
+
+
+@router.post("/users/{user_id}/demote-to-client", response_model=UserDetailResponse)
+async def demote_to_client(
+    user_id: int,
+    body: PartnerChangeRequest,
+    http_request: Request,
+    current_user: UserModel = Depends(get_superuser),
+) -> UserDetailResponse:
+    """Demote a partner admin with no clients back to a client."""
+    return await _change_partner_status(
+        user_id, body, http_request, current_user, to_partner=False
+    )
 
 
 @router.post("/users", response_model=UserDetailResponse)
@@ -1040,6 +1225,7 @@ async def create_normal_user_by_superadmin(
 ) -> UserDetailResponse:
     """Create a Normal User (Client) attached to a Partner Organization."""
     from api.enums import UserRole
+    from api.services.accounts import PartnerClientError, create_partner_client_account
     from api.services.email import send_welcome_credentials_email
     from api.utils.auth import generate_temporary_password, hash_password
 
@@ -1055,37 +1241,28 @@ async def create_normal_user_by_superadmin(
             detail="partner_organization_id is mandatory when creating a client user",
         )
 
-    # Verify partner organization exists
-    target_org = await db_client.get_organization_by_id(partner_org_id)
-    if not target_org:
-        raise HTTPException(status_code=404, detail="Selected Partner organization not found")
-
-    # Check existing email
-    existing = await db_client.get_user_by_email(request.email)
-    if existing:
-        raise HTTPException(status_code=409, detail="Email already registered")
-
     raw_password = request.password
     must_change_password = False
-    if not raw_password:
+    # A partner never picks a client's password (takeover risk).
+    if not raw_password or (not user.is_superuser and user.role == UserRole.PARTNER_ADMIN.value):
         raw_password = generate_temporary_password()
         must_change_password = True
 
-    # Create normal user
-    hashed = hash_password(raw_password)
-    normal_user = await db_client.create_user_with_email(
-        email=request.email,
-        password_hash=hashed,
-        first_name=request.first_name,
-        last_name=request.last_name,
-        name=request.name,
-        role=UserRole.NORMAL_USER.value,
-        must_change_password=must_change_password,
-    )
+    if await db_client.get_user_by_email(request.email):
+        raise HTTPException(status_code=409, detail="Email already registered")
 
-    # Link user to selected partner organization
-    await db_client.add_user_to_organization(normal_user.id, target_org.id)
-    await db_client.update_user_selected_organization(normal_user.id, target_org.id)
+    try:
+        normal_user, target_org, _ = await create_partner_client_account(
+            partner_org_id=partner_org_id,
+            email=request.email,
+            password_hash=hash_password(raw_password),
+            first_name=request.first_name,
+            last_name=request.last_name,
+            name=request.name,
+            must_change_password=must_change_password,
+        )
+    except PartnerClientError as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from exc
 
     if must_change_password:
         await send_welcome_credentials_email(
@@ -1121,6 +1298,11 @@ async def list_all_users(
     from api.enums import UserRole
 
     all_users = await db_client.get_all_users()
+    client_org_ids = None
+    if not user.is_superuser and user.role == UserRole.PARTNER_ADMIN.value:
+        client_org_ids = {
+            o.id for _, o in await db_client.get_partner_clients(user.selected_organization_id)
+        }
     result = []
     for u in all_users:
         # Strictly filter out superadmins and partner admins (Clients tab is ONLY for normal_user clients)
@@ -1128,9 +1310,8 @@ async def list_all_users(
             continue
 
         # If requesting user is a Partner Admin, filter to clients in their org
-        if not user.is_superuser and user.role == UserRole.PARTNER_ADMIN.value:
-            if u.selected_organization_id != user.selected_organization_id:
-                continue
+        if client_org_ids is not None and u.selected_organization_id not in client_org_ids:
+            continue
 
         org_name = None
         if u.selected_organization_id:

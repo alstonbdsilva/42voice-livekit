@@ -30,6 +30,7 @@ from api.schemas.tool import (
 )
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.tool_management import (
     ToolManagementError,
     build_tool_response,
@@ -140,6 +141,7 @@ async def list_tools(
         method="create_tool",
         description="Create a reusable tool for the authenticated organization.",
     ),
+    dependencies=[Depends(require_billing_write)],
 )
 async def create_tool(
     request: CreateToolRequest,
@@ -189,7 +191,7 @@ async def get_tool(
     return build_tool_response(tool, include_created_by=True)
 
 
-@router.post("/{tool_uuid}/mcp/refresh")
+@router.post("/{tool_uuid}/mcp/refresh", dependencies=[Depends(require_billing_write)])
 async def refresh_mcp_tools(
     tool_uuid: str,
     user: UserModel = Depends(get_user),
@@ -343,7 +345,7 @@ def _hint_for_status_code(
     return None
 
 
-@router.put("/{tool_uuid}")
+@router.put("/{tool_uuid}", dependencies=[Depends(require_billing_write)])
 async def update_tool(
     tool_uuid: str,
     request: UpdateToolRequest,
@@ -426,7 +428,7 @@ async def delete_tool(
     return {"status": "archived", "tool_uuid": tool_uuid}
 
 
-@router.post("/{tool_uuid}/unarchive")
+@router.post("/{tool_uuid}/unarchive", dependencies=[Depends(require_billing_write)])
 async def unarchive_tool(
     tool_uuid: str,
     user: UserModel = Depends(get_user),

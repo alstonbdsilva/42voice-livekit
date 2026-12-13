@@ -9,18 +9,19 @@ loaded.
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
     OrganizationModel,
-    OrgSubscriptionModel,
+    PlanModel,
+    SubscriptionModel,
     UserModel,
     WorkflowModel,
     WorkflowRunModel,
 )
-from api.enums import UserRole
+from api.enums import OrganizationType, UserRole
 
 MAX_DASHBOARD_RUN_ROWS = 50000
 
@@ -137,7 +138,16 @@ class DashboardClient(BaseDBClient):
             UserModel.role == UserRole.NORMAL_USER.value,
         )
         if organization_id is not None:
-            query = query.where(UserModel.selected_organization_id == organization_id)
+            # Linked client orgs, plus legacy clients still inside the partner org.
+            query = query.join(
+                OrganizationModel,
+                OrganizationModel.id == UserModel.selected_organization_id,
+            ).where(
+                or_(
+                    OrganizationModel.partner_org_id == organization_id,
+                    OrganizationModel.id == organization_id,
+                )
+            )
         async with self.async_session() as session:
             result = await session.execute(query.order_by(UserModel.created_at.desc()))
             clients = []
@@ -167,6 +177,7 @@ class DashboardClient(BaseDBClient):
                 UserModel.name,
             )
             .outerjoin(UserModel, OrganizationModel.created_by_user_id == UserModel.id)
+            .where(OrganizationModel.org_type == OrganizationType.PARTNER.value)
             .order_by(OrganizationModel.created_at.desc())
         )
         async with self.async_session() as session:
@@ -190,17 +201,21 @@ class DashboardClient(BaseDBClient):
     ) -> Optional[dict[str, Any]]:
         async with self.async_session() as session:
             result = await session.execute(
-                select(OrgSubscriptionModel).where(
-                    OrgSubscriptionModel.organization_id == organization_id
+                select(SubscriptionModel, PlanModel)
+                .join(PlanModel, PlanModel.id == SubscriptionModel.plan_id)
+                .where(
+                    SubscriptionModel.organization_id == organization_id,
+                    SubscriptionModel.status.in_(("active", "past_due")),
                 )
             )
-            sub = result.scalars().first()
-            if not sub:
+            row = result.first()
+            if not row:
                 return None
+            sub, plan = row
             return {
-                "plan_name": sub.plan_name,
+                "plan_name": plan.name,
                 "status": sub.status,
-                "included_minutes": sub.included_minutes,
+                "included_minutes": plan.minutes,
                 "period_start": sub.current_period_start,
                 "period_end": sub.current_period_end,
             }

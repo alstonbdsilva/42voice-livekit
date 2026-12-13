@@ -30,10 +30,14 @@ from api.services.managed_model_services import (
     uses_managed_model_services_v2,
 )
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.billing.flags import ledger_reads_enabled
 from api.services.plans.wallet import (
     call_is_unlimited,
+    hold_minutes_for,
+    ledger_start_block,
     plan_minutes_block_reason,
     record_blocked_call,
+    release_run_reservation,
 )
 
 MINIMUM_VOICE42_CREDITS_FOR_CALL = 0.10
@@ -47,23 +51,22 @@ _MPS_UNREACHABLE_ERRORS = (
 
 OSS_QUOTA_EXCEEDED_MESSAGE = (
     "You have exhausted your trial credits. "
-    "Please sign up on app.voice42.com to create a "
-    "new service key and set up in your model configurations."
+    "Please add your own provider keys or a new service key in Model configurations."
 )
 
 HOSTED_QUOTA_EXCEEDED_MESSAGE = (
-    "You have exhausted your Voice42 credits. "
+    "You have exhausted your 42Voice credits. "
     "Please purchase more credits from /billing "
     "or change providers in Models configurations."
 )
 
 OSS_HOSTED_KEY_QUOTA_EXCEEDED_MESSAGE = (
-    "The organization linked to this Voice42 service key has insufficient credits. "
-    "Please add credits at app.voice42.com or change providers in Models configurations."
+    "The organization linked to this 42Voice service key has insufficient credits. "
+    "Please add credits in Billing or change providers in Model configurations."
 )
 
 SERVICE_TOKEN_ORG_MISMATCH_MESSAGE = (
-    "The Voice42 service token being used is created from another account. "
+    "The 42Voice service token being used is created from another account. "
     "Please create a new service token from the Developers tab and use it in "
     "your model configuration."
 )
@@ -111,7 +114,7 @@ def _log_mps_system_failure(
             type=ErrorType.SYSTEM_ERROR,
             code=f"voice42-{code}",
             internal_message=message,
-            external_message="Voice42 could not verify managed model access.",
+            external_message="42Voice could not verify managed model access.",
             provider="voice42",
             error_owner="operator",
             retryable=None,
@@ -131,8 +134,8 @@ def _log_insufficient_voice42_credits(
             source=ErrorSource.PLATFORM,
             type=ErrorType.QUOTA_ERROR,
             code="voice42-insufficient-credits",
-            internal_message="Insufficient Voice42 credits",
-            external_message="Your organization has insufficient Voice42 credits.",
+            internal_message="Insufficient 42Voice credits",
+            external_message="Your organization has insufficient 42Voice credits.",
             provider="voice42",
             error_owner="user",
             retryable=False,
@@ -185,7 +188,7 @@ def _managed_v2_authorization_failed_result() -> QuotaCheckResult:
     return QuotaCheckResult(
         has_quota=False,
         error_code="quota_check_failed",
-        error_message="Could not verify Voice42 credits. Please try again.",
+        error_message="Could not verify 42Voice credits. Please try again.",
     )
 
 
@@ -219,6 +222,18 @@ def _service_uses_voice42(service: Any) -> bool:
     return (
         provider == ServiceProviders.VOICE42 or provider == ServiceProviders.VOICE42.value
     )
+
+
+def _llm_key_missing(user_config: Any) -> bool:
+    """True when the LLM, which every run needs, has a key field left empty."""
+    llm = getattr(user_config, "llm", None)
+    if llm is None or not hasattr(llm, "api_key") or _service_uses_voice42(llm):
+        return False
+    if hasattr(llm, "get_all_api_keys") and any(
+        isinstance(key, str) and key for key in llm.get_all_api_keys()
+    ):
+        return False
+    return not llm.api_key
 
 
 def _voice42_api_keys(user_config: Any) -> set[str]:
@@ -367,7 +382,7 @@ async def _authorize_hosted_workflow_run_start(
         return QuotaCheckResult(
             has_quota=False,
             error_code="quota_check_failed",
-            error_message="Could not verify Voice42 credits. Please try again.",
+            error_message="Could not verify 42Voice credits. Please try again.",
         )
 
     remaining = _safe_float(authorization.get("remaining_credits"))
@@ -406,7 +421,7 @@ async def _authorize_hosted_workflow_run_start(
         return QuotaCheckResult(
             has_quota=False,
             error_code="quota_check_failed",
-            error_message="Could not verify Voice42 credits. Please try again.",
+            error_message="Could not verify 42Voice credits. Please try again.",
         )
     logger.info(
         "Voice42 run authorization passed for org {}: {:.2f} credits remaining",
@@ -449,7 +464,7 @@ async def _authorize_oss_voice42_keys(
             return QuotaCheckResult(
                 has_quota=False,
                 error_code="quota_check_failed",
-                error_message="Could not verify Voice42 credits. Please try again.",
+                error_message="Could not verify 42Voice credits. Please try again.",
             )
 
     return QuotaCheckResult(has_quota=True)
@@ -513,7 +528,7 @@ async def _authorize_oss_managed_v2_correlation(
         return QuotaCheckResult(
             has_quota=False,
             error_code="quota_check_failed",
-            error_message="Could not verify Voice42 credits. Please try again.",
+            error_message="Could not verify 42Voice credits. Please try again.",
         )
 
     return QuotaCheckResult(has_quota=True)
@@ -545,7 +560,7 @@ async def _authorize_oss_managed_v2_run(
             return QuotaCheckResult(
                 has_quota=False,
                 error_code="quota_check_failed",
-                error_message="Could not verify Voice42 credits. Please try again.",
+                error_message="Could not verify 42Voice credits. Please try again.",
             )
 
         logger.info(
@@ -578,7 +593,7 @@ async def _authorize_oss_managed_v2_run(
         return QuotaCheckResult(
             has_quota=False,
             error_code="quota_check_failed",
-            error_message="Could not verify Voice42 credits. Please try again.",
+            error_message="Could not verify 42Voice credits. Please try again.",
         )
 
     remaining = _safe_float(authorization.get("remaining_credits"))
@@ -629,6 +644,38 @@ async def authorize_workflow_run_start(
     organization_id: int,
     workflow_run_id: int | None = None,
     actor_user: UserModel | None = None,
+    reserve: bool = True,
+    require_minutes: bool = True,
+) -> QuotaCheckResult:
+    """Gate a run start (`require_minutes=False` skips the minutes gate). With the ledger flag on, a successful gate holds
+    minutes for the run (`reserve=False`: check only, e.g. text chat) and a
+    refusal after the hold releases it."""
+    result = await _authorize_workflow_run_start(
+        workflow_id=workflow_id,
+        organization_id=organization_id,
+        workflow_run_id=workflow_run_id,
+        actor_user=actor_user,
+        reserve=reserve,
+        require_minutes=require_minutes,
+    )
+    if (
+        not result.has_quota
+        and reserve
+        and workflow_run_id is not None
+        and organization_id is not None
+    ):
+        await release_run_reservation(organization_id, workflow_run_id)
+    return result
+
+
+async def _authorize_workflow_run_start(
+    *,
+    workflow_id: int,
+    organization_id: int,
+    workflow_run_id: int | None,
+    actor_user: UserModel | None,
+    reserve: bool,
+    require_minutes: bool = True,
 ) -> QuotaCheckResult:
     """Authorize a workflow run before any billable call/text runtime starts.
 
@@ -692,7 +739,14 @@ async def authorize_workflow_run_start(
                 error_message="Workflow not found",
             )
 
-        if actor_id is not None:
+        # A partner acting as a client (services/auth/act_as.py) is not a
+        # member of the client org; the resolver already proved the link for
+        # exactly this org in this request.
+        acting_for_org = (
+            getattr(actor_user, "is_acting", False) is True
+            and getattr(actor_user, "selected_organization_id", None) == organization_id
+        )
+        if actor_id is not None and not acting_for_org:
             try:
                 is_member = await db_client.is_user_member_of_organization(
                     user_id=actor_id,
@@ -737,12 +791,30 @@ async def authorize_workflow_run_start(
             )
 
         # Only super admins can call without plan minutes.
-        plan_block = await plan_minutes_block_reason(
-            organization_id,
-            unlimited=call_is_unlimited(
-                actor=actor_user, agent_owner=workflow_owner
-            ),
+        unlimited = not require_minutes or call_is_unlimited(
+            actor=actor_user, agent_owner=workflow_owner
         )
+        plan_block_code = "plan_required"
+        if await ledger_reads_enabled():
+            refusal = await ledger_start_block(
+                organization_id,
+                workflow_run_id=workflow_run_id if reserve else None,
+                hold_minutes=hold_minutes_for(workflow.workflow_configurations),
+                unlimited=unlimited,
+            )
+            plan_block = None
+            if refusal:
+                plan_block_code, plan_block = refusal
+            if plan_block_code == "quota_check_failed":
+                return QuotaCheckResult(
+                    has_quota=False,
+                    error_code=plan_block_code,
+                    error_message=plan_block,
+                )
+        else:
+            plan_block = await plan_minutes_block_reason(
+                organization_id, unlimited=unlimited
+            )
         if plan_block:
             await record_blocked_call(
                 organization_id=organization_id,
@@ -752,7 +824,7 @@ async def authorize_workflow_run_start(
             )
             return QuotaCheckResult(
                 has_quota=False,
-                error_code="plan_required",
+                error_code=plan_block_code,
                 error_message=plan_block,
             )
 
@@ -790,6 +862,16 @@ async def authorize_workflow_run_start(
             organization_id=organization_id,
             workflow_configurations=workflow_configurations,
         )
+
+        if _llm_key_missing(user_config):
+            return QuotaCheckResult(
+                has_quota=False,
+                error_code="model_keys_missing",
+                error_message=(
+                    "Model keys are missing. Ask your admin or add keys in "
+                    "Model configurations."
+                ),
+            )
 
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(
@@ -854,5 +936,5 @@ async def authorize_workflow_run_start(
         return QuotaCheckResult(
             has_quota=False,
             error_code="quota_check_failed",
-            error_message="Could not verify Voice42 credits. Please try again.",
+            error_message="Could not verify 42Voice credits. Please try again.",
         )

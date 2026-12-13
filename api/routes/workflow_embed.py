@@ -11,6 +11,7 @@ from api.db import db_client
 from api.db.models import EmbedTokenModel, UserModel
 from api.enums import PostHogEvent
 from api.services.auth.depends import get_user
+from api.services.billing.access import require_billing_write
 from api.services.posthog_client import capture_event
 
 router = APIRouter(prefix="/workflow")
@@ -20,7 +21,7 @@ def generate_embed_script(token: EmbedTokenModel) -> str:
     """Generate the embed script for a given token."""
     base_url = str(UI_APP_URL).rstrip("/")
 
-    return f"""<!-- Voice42 Widget -->
+    return f"""<!-- 42Voice Widget -->
 <script>
   (function(d, s, id) {{
     var js, fjs = d.getElementsByTagName(s)[0];
@@ -59,7 +60,7 @@ class EmbedTokenResponse(BaseModel):
     embed_script: str
 
 
-@router.post("/{workflow_id}/embed-token")
+@router.post("/{workflow_id}/embed-token", dependencies=[Depends(require_billing_write)])
 async def create_or_update_embed_token(
     workflow_id: int,
     request: Request,

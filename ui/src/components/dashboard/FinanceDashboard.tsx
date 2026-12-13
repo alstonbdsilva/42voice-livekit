@@ -260,6 +260,31 @@ function Figures({ data, getToken }: { data: FinanceSummary; getToken: () => Pro
                 </p>
             )}
 
+            {(data.unconverted_currencies?.length ?? 0) > 0 && (
+                <p role="status" className="rounded-md border px-4 py-3 text-xs text-muted-foreground">
+                    No exchange rate is set for {data.unconverted_currencies?.join(", ")}, so those sales are left out of the USD
+                    totals. Add a rate in Billing settings.
+                </p>
+            )}
+            {(data.revenue_by_currency?.length ?? 0) > 0 && (
+                <Panel title="Revenue by currency" description={`Charged amounts, last ${months} months; USD uses the fixed rates in Billing settings`}>
+                    <ul className="space-y-2">
+                        {data.revenue_by_currency?.map((r) => (
+                            <li key={r.currency} className="flex items-center gap-2 text-xs">
+                                <span className="font-medium">{r.currency}</span>
+                                <span className="text-muted-foreground">{r.sales} sold</span>
+                                <span className="ml-auto font-mono font-medium">
+                                    {r.revenue.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {r.currency}
+                                </span>
+                                <span className="w-28 text-right font-mono text-muted-foreground">
+                                    {r.rate_to_usd === null ? "no rate" : usd(r.revenue_usd)}
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </Panel>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <StatCard
                     title={`Revenue (${months}M)`}

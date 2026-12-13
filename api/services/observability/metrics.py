@@ -69,6 +69,7 @@ class RuntimeMetrics:
                 "Voice pipelines running in this worker, including setup and teardown"
             ),
         )
+        self._create_event_gauges(meter)
         self.ai_latency = meter.create_histogram(
             "voice42_ai_latency",
             unit="s",
@@ -78,6 +79,34 @@ class RuntimeMetrics:
             "voice42_response_latency",
             unit="s",
             description="Time from user silence until the bot starts speaking",
+        )
+
+    @staticmethod
+    def _create_event_gauges(meter) -> None:
+        # Event backbone (S1): fleet-wide numbers from the relay's Redis snapshot.
+        from api.constants import REDIS_URL
+        from api.events import metrics as ev
+
+        def snap():
+            return ev.read_snapshot_sync(REDIS_URL)
+
+        def obs(pairs):
+            return [Observation(v, a) for v, a in pairs]
+
+        meter.create_observable_gauge(
+            "voice42_outbox_backlog",
+            callbacks=[lambda _o: obs(ev.backlog_observations(snap()))],
+            description="Outbox rows not yet published to the event stream",
+        )
+        meter.create_observable_gauge(
+            "voice42_event_consumer_lag",
+            callbacks=[lambda _o: obs(ev.lag_observations(snap(), "lag"))],
+            description="Stream entries not yet delivered to the consumer group",
+        )
+        meter.create_observable_gauge(
+            "voice42_event_consumer_pending",
+            callbacks=[lambda _o: obs(ev.lag_observations(snap(), "pending"))],
+            description="Entries delivered to the consumer group but not yet acked",
         )
 
     def render(self) -> bytes:

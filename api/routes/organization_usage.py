@@ -9,11 +9,11 @@ from loguru import logger
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
-from api.enums import UserRole
 from api.constants import DEPLOYMENT_MODE, UI_APP_URL
 from api.db import db_client
 from api.db.models import UserModel
 from api.services.auth.depends import get_user, get_user_with_selected_organization
+from api.services.auth.scope import user_id_scope
 from api.services.call_concurrency import call_concurrency
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.reports import generate_usage_runs_report_csv
@@ -22,15 +22,6 @@ from api.utils.recording_artifacts import has_recording_track
 
 router = APIRouter(prefix="/organizations")
 
-
-def _user_id_scope(user: UserModel) -> Optional[int]:
-    """Return user_id for normal users (clients) to isolate their access.
-
-    Partner admins and superusers return None (allowing org-wide access).
-    """
-    if not user.is_superuser and getattr(user, "role", None) == UserRole.NORMAL_USER.value:
-        return user.id
-    return None
 
 
 class OrganizationConcurrentCallsResponse(BaseModel):
@@ -483,7 +474,7 @@ async def get_usage_history(
             filters=parsed_filters,
             sort_by=sort_by,
             sort_order=sort_order,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
 
         total_pages = (total_count + limit - 1) // limit
@@ -554,7 +545,7 @@ async def download_usage_runs_report(
         start_date=start_dt,
         end_date=end_dt,
         filters=parsed_filters,
-        user_id=_user_id_scope(user),
+        user_id=await user_id_scope(user),
     )
 
     return StreamingResponse(
@@ -593,7 +584,7 @@ async def get_daily_usage_breakdown(
             start_date,
             end_date,
             org.price_per_second_usd,
-            user_id=_user_id_scope(user),
+            user_id=await user_id_scope(user),
         )
 
         return breakdown

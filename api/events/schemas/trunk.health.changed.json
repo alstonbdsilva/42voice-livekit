@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trunk.health.changed v1 data",
+  "type": "object",
+  "properties": {
+    "trunk_id": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    },
+    "previous_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "trunk_id",
+    "status"
+  ],
+  "additionalProperties": true
+}

@@ -18,7 +18,7 @@ Rules:
 
 from typing import Callable, Iterable
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.sql.schema import Column, Table
 
 from api.db.base_client import BaseDBClient
@@ -42,6 +42,11 @@ def _incoming_columns(table: Table) -> Iterable[Column]:
         for fk in other.foreign_keys:
             if fk.column.table is table:
                 yield fk.parent
+
+
+async def _allow_ledger_purge(session) -> None:
+    """Lift the ledger append-only triggers for this transaction only."""
+    await session.execute(text("SET LOCAL voice42.ledger_purge = 'on'"))
 
 
 async def _delete_rows(
@@ -107,6 +112,7 @@ class AccountDeletionClient(BaseDBClient):
 
         async with self.async_session() as session:
             async with session.begin():
+                await _allow_ledger_purge(session)
                 await _delete_rows(
                     session, users, users.c.id == user_id, policy, reassign_to
                 )
@@ -127,6 +133,7 @@ class AccountDeletionClient(BaseDBClient):
 
         async with self.async_session() as session:
             async with session.begin():
+                await _allow_ledger_purge(session)
                 # Collect the people to remove before their membership rows go.
                 member_ids = (
                     await session.execute(

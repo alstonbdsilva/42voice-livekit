@@ -6,3 +6,6 @@ class FunctionNames:
     PROCESS_KNOWLEDGE_BASE_DOCUMENT = "process_knowledge_base_document"
     DELIVER_WEBHOOK = "deliver_webhook"
     COMPLETE_INACTIVE_TEXT_CHAT_SESSION = "complete_inactive_text_chat_session"
+    PROCESS_BILLING_WEBHOOK_EVENT = "process_billing_webhook_event"
+    RUN_AUTO_TOPUP = "run_auto_topup"
+    COMMISSION_SWEEP = "commission_sweep"

@@ -19,6 +19,7 @@ from loguru import logger
 from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.organization_configuration_client import LEASE_COMPLETED
+from api.db.platform_client import platform_client
 from api.enums import OrganizationConfigurationKey
 from api.errors.mps import MPSUnavailableError
 from api.schemas.ai_model_configuration import (
@@ -32,7 +33,7 @@ from api.services.configuration.ai_model_configuration import (
 from api.services.mps_billing import ensure_hosted_mps_billing_account_v2
 from api.services.mps_service_key_client import mps_service_key_client
 
-MANAGED_SERVICE_KEY_NAME = "Default Voice42 Model Service Key"
+MANAGED_SERVICE_KEY_NAME = "Default 42Voice Model Service Key"
 
 # A holder that dies mid-provisioning leaves its lease pending. This bounds how
 # long the organization waits before another request is allowed to take over.
@@ -148,26 +149,65 @@ async def _bootstrap_organization(
     return True
 
 
+async def _get_platform_default_model_configuration() -> (
+    OrganizationAIModelConfigurationV2 | None
+):
+    """The super-admin default model configuration, or None when unset/invalid."""
+    try:
+        blob = await platform_client.get_platform_config_value(
+            OrganizationConfigurationKey.MODEL_CONFIGURATION_V2.value
+        )
+        if not blob:
+            preset = await platform_client.get_default_model_configuration()
+            blob = getattr(preset, "config", None)
+        if not blob:
+            return None
+        return OrganizationAIModelConfigurationV2.model_validate(blob)
+    except Exception:  # noqa: BLE001 - fall back to the empty-key default
+        logger.warning(
+            "Could not read the platform default model configuration", exc_info=True
+        )
+        return None
+
+
 async def provision_voice42_managed_model_configuration(
     organization_id: int,
     *,
     created_by: str,
 ) -> OrganizationAIModelConfigurationV2:
-    """Initialize default direct model configuration for independent self-hosted deployment."""
+    """Initialize the organization's model configuration.
+
+    Copies the super-admin platform default (global config, else the default
+    preset) so a new workspace gets working keys. Falls back to an empty-key
+    BYOK configuration when no platform default exists.
+    """
+    platform_default = await _get_platform_default_model_configuration()
+    if platform_default is not None:
+        return platform_default
+
     from api.schemas.ai_model_configuration import (
         BYOKAIModelConfiguration,
         BYOKPipelineAIModelConfiguration,
     )
+    from pydantic import TypeAdapter
+
     from api.services.configuration.registry import LLMConfig, STTConfig, TTSConfig
 
+    # LLMConfig/STTConfig/TTSConfig are discriminated unions, not classes.
     return OrganizationAIModelConfigurationV2(
         mode="byok",
         byok=BYOKAIModelConfiguration(
             mode="pipeline",
             pipeline=BYOKPipelineAIModelConfiguration(
-                llm=LLMConfig(provider="openai", model="gpt-4o-mini", api_key=""),
-                stt=STTConfig(provider="deepgram", model="nova-2", language="en", api_key=""),
-                tts=TTSConfig(provider="cartesia", voice="default", api_key=""),
+                llm=TypeAdapter(LLMConfig).validate_python(
+                    {"provider": "openai", "model": "gpt-4o-mini", "api_key": ""}
+                ),
+                stt=TypeAdapter(STTConfig).validate_python(
+                    {"provider": "deepgram", "model": "nova-2", "language": "en", "api_key": ""}
+                ),
+                tts=TypeAdapter(TTSConfig).validate_python(
+                    {"provider": "cartesia", "voice": "default", "api_key": ""}
+                ),
             ),
         ),
     )

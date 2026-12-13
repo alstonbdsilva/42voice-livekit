@@ -249,6 +249,19 @@ async def test_a_super_admins_agent_does_not_spend_client_minutes():
         dbc.deduct_usage.assert_awaited_once_with(1, 1, 2.0)
 
 
+async def test_a_completed_text_chat_spends_its_elapsed_minutes():
+    run = SimpleNamespace(
+        mode="textchat", usage_info={"call_duration_seconds": 90},
+        workflow=SimpleNamespace(organization_id=1, user=SimpleNamespace(is_superuser=False)),
+    )
+    with patch.object(wallet, "db_client") as dbc:
+        dbc.get_workflow_run_by_id = AsyncMock(return_value=run)
+        dbc.get_wallet = AsyncMock(return_value={"has_purchased": True})
+        dbc.deduct_usage = AsyncMock(return_value=1.5)
+        await wallet.deduct_completed_run(1)
+        dbc.deduct_usage.assert_awaited_once_with(1, 1, 1.5)
+
+
 async def test_expired_minutes_cannot_be_used(org_and_user):
     org_id, user_id = org_and_user
     await _buy(org_id, user_id, f"cs_{uuid.uuid4().hex}", minutes=5)
@@ -417,6 +430,9 @@ async def test_confirm_is_limited_to_the_buyers_own_organization():
 
 async def test_confirm_credits_minutes_when_stripe_says_paid():
     with patch.object(plans_routes, "db_client") as dbc, \
+            patch.object(plans_routes, "ledger_reads_enabled", AsyncMock(return_value=False)), \
+            patch.object(wallet, "ledger_reads_enabled", AsyncMock(return_value=False)), \
+            patch.object(wallet, "db_client", dbc), \
             patch.object(plans_routes.stripe_client, "retrieve_checkout_session",
                          AsyncMock(return_value={"id": "cs_1", "payment_status": "paid", "payment_intent": "pi_1"})):
         dbc.get_purchase_by_session = AsyncMock(return_value={"organization_id": 5, "status": "pending"})
@@ -619,7 +635,13 @@ async def test_repeated_refusals_are_counted_once_and_scoped_to_the_owner(org_an
 
 
 async def test_a_client_only_asks_for_their_own_agents_blocked_calls():
-    with patch.object(plans_routes, "db_client") as dbc:
+    from api.services.auth import scope as auth_scope
+
+    # Org 5 is a partner org: the legacy layout where clients see only their own.
+    partner_org = SimpleNamespace(org_type="partner")
+    with patch.object(plans_routes, "db_client") as dbc, patch.object(
+        auth_scope.db_client, "get_organization_by_id", AsyncMock(return_value=partner_org)
+    ):
         dbc.list_blocked_calls = AsyncMock(return_value=[])
         async with await _http(_app(_user(role="normal_user", org=5))) as http:
             assert (await http.get("/api/v1/plans/blocked-calls")).json() == {"calls": []}

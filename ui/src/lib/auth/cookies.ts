@@ -2,6 +2,12 @@ import type { NextRequest } from 'next/server';
 
 export const OSS_TOKEN_COOKIE = 'voice42_auth_token';
 export const OSS_USER_COOKIE = 'voice42_auth_user';
+// Opaque refresh token (Phase 2). httpOnly and only ever read by the Next
+// server (session/refresh/oss routes and middleware), never by browser JS.
+export const OSS_REFRESH_COOKIE = 'voice42_refresh';
+// Cookie lifetime: the refresh token's 30 days. The access token inside the
+// token cookie expires after 15 minutes and is refreshed before that.
+export const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 
 /**
  * Whether the browser reached this deployment over HTTPS.

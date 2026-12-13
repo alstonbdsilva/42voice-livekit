@@ -84,7 +84,7 @@ ENFORCE_GLOBAL_AI_MODELS = (
 STACK_AUTH_PROJECT_ID = os.getenv("STACK_AUTH_PROJECT_ID")
 STACK_PUBLISHABLE_CLIENT_KEY = os.getenv("STACK_PUBLISHABLE_CLIENT_KEY")
 VOICE42_MPS_SECRET_KEY = os.getenv("VOICE42_MPS_SECRET_KEY", None)
-MPS_API_URL = os.getenv("MPS_API_URL", "https://services.dograh.com")
+MPS_API_URL = os.getenv("MPS_API_URL", "")
 VOICE42_DEVOPS_SECRET = os.getenv("VOICE42_DEVOPS_SECRET") or None
 ENABLE_PROMETHEUS_METRICS = (
     os.getenv("ENABLE_PROMETHEUS_METRICS", "false").lower() == "true"
@@ -165,6 +165,37 @@ CALENDAR_TOKEN_ENCRYPTION_KEY = os.getenv("CALENDAR_TOKEN_ENCRYPTION_KEY", "")
 # asking Stripe for the session when the buyer returns.
 STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+
+# Billing (billing-design.md 9.2). The gateway mode is read from the key itself.
+STRIPE_AUTOMATIC_TAX = os.getenv("STRIPE_AUTOMATIC_TAX", "false").lower() == "true"
+
+
+def _csv(name: str, default: str = "") -> list[str]:
+    return [x.strip().lower() for x in os.getenv(name, default).split(",") if x.strip()]
+
+
+# Checkout payment methods. Empty = Stripe's dynamic methods (what is enabled in the
+# dashboard and eligible for currency + mode). Set a list only to force it. PayPal in
+# subscription mode needs Stripe's recurring approval; leave it out of the subscription
+# list (or leave the list empty) until approved.
+STRIPE_CHECKOUT_METHODS_PAYMENT = _csv("STRIPE_CHECKOUT_METHODS_PAYMENT")
+STRIPE_CHECKOUT_METHODS_SUBSCRIPTION = _csv("STRIPE_CHECKOUT_METHODS_SUBSCRIPTION")
+# Methods that get setup_future_usage=off_session on pack checkouts (auto top-up needs a
+# saved method). A top-level setup_future_usage would hide every method that cannot save.
+STRIPE_OFF_SESSION_METHODS = _csv("STRIPE_OFF_SESSION_METHODS", "card")
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
+RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+BILLING_COUNTRY_HEADER = os.getenv("BILLING_COUNTRY_HEADER", "")
+BILLING_DEFAULT_COUNTRY = os.getenv("BILLING_DEFAULT_COUNTRY") or "US"
+# Dev-only stand-in for the IP country; ignored unless ENVIRONMENT is local/test/development.
+BILLING_DEV_COUNTRY = os.getenv("BILLING_DEV_COUNTRY", "")
+# Signs the trial device cookie; deliberately not OSS_JWT_SECRET.
+BILLING_DEVICE_COOKIE_SECRET = os.getenv("BILLING_DEVICE_COOKIE_SECRET", "")
+INVOICE_IN_COMPANY_NAME = os.getenv("INVOICE_IN_COMPANY_NAME", "")
+INVOICE_IN_COMPANY_ADDRESS = os.getenv("INVOICE_IN_COMPANY_ADDRESS", "")
+INVOICE_IN_COMPANY_EMAIL = os.getenv("INVOICE_IN_COMPANY_EMAIL", "")
+INVOICE_IN_COMPANY_GSTIN = os.getenv("INVOICE_IN_COMPANY_GSTIN", "")
 
 # Seller details printed on plan invoices. Use "|" to break the address into
 # lines. Anything left empty is simply not printed.
@@ -333,6 +364,41 @@ FORCE_TURN_RELAY = os.getenv("FORCE_TURN_RELAY", "false").lower() == "true"
 
 # OSS Email/Password Auth
 OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "change-me-in-production")
+if (
+    ENVIRONMENT == Environment.PRODUCTION.value
+    and OSS_JWT_SECRET == "change-me-in-production"
+):
+    raise RuntimeError("OSS_JWT_SECRET must be set to a non-default value in production.")
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
+
+# Email sign-in codes are stored as HMAC-SHA256(OTP_PEPPER, ...) so a database
+# leak alone can't be used to check guesses offline.
+OTP_PEPPER = os.getenv("OTP_PEPPER", "")
+if not OTP_PEPPER:
+    if ENVIRONMENT == Environment.PRODUCTION.value and AUTH_PROVIDER == "local":
+        raise RuntimeError("OTP_PEPPER must be set in production when AUTH_PROVIDER=local.")
+    OTP_PEPPER = "dev-only-otp-pepper"
+
+# "Sign in with Google / Microsoft" (AUTH_PROVIDER=local). Falls back to the
+# calendar-connection apps above when its own id/secret are unset. A provider
+# is off until both id and secret are set. Redirect URI to register:
+#   {BACKEND_API_ENDPOINT}/api/v1/auth/oauth/{google|microsoft}/callback
+GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID") or GOOGLE_CLIENT_ID
+GOOGLE_OAUTH_CLIENT_SECRET = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or GOOGLE_CLIENT_SECRET
+MICROSOFT_OAUTH_CLIENT_ID = os.getenv("MICROSOFT_OAUTH_CLIENT_ID") or MICROSOFT_CLIENT_ID
+MICROSOFT_OAUTH_CLIENT_SECRET = (
+    os.getenv("MICROSOFT_OAUTH_CLIENT_SECRET") or MICROSOFT_CLIENT_SECRET
+)
+MICROSOFT_OAUTH_TENANT = os.getenv("MICROSOFT_OAUTH_TENANT") or MICROSOFT_TENANT
+
+# Sign-in code on untrusted browsers (Phase 2, AUTH_PROVIDER=local). Needs
+# working SMTP; set false only to switch the second step off entirely.
+AUTH_SIGNIN_OTP_REQUIRED = (
+    os.getenv("AUTH_SIGNIN_OTP_REQUIRED", "true").lower() == "true"
+)
+# Trusted-device cookie: "true" -> "__Host-42v_dev; Secure", "false" ->
+# "42v_dev" without Secure (plain-http dev). Unset: Secure unless
+# BACKEND_API_ENDPOINT is http://localhost..., like the OAuth state cookie.
+AUTH_DEVICE_COOKIE_SECURE = os.getenv("AUTH_DEVICE_COOKIE_SECURE", "").lower()
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
