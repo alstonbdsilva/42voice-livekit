@@ -12,6 +12,7 @@ from api.db import db_client
 from api.db.models import UserModel
 from api.services.auth.session import auth_error
 from api.services.billing import geo
+from api.services.billing.flags import ledger_reads_enabled
 from api.services.billing.providers.base import ReturnUrls, get_provider
 from api.services.call_concurrency.rate_limiter import rate_limiter
 
@@ -90,6 +91,10 @@ async def _rate_limit(org_id: int) -> None:
 
 
 async def start_checkout(request: Request, user: UserModel, plan_price_id: int) -> dict:
+    # Purchases grant ledger minutes; with the flag off the call gate reads the
+    # old tables, so the buyer would pay for minutes that cannot be used.
+    if not await ledger_reads_enabled():
+        raise auth_error(503, "billing_not_enabled", "Purchases are not available yet.")
     org_id = user.selected_organization_id
     account, provider = await _account_and_provider(request, org_id)
     price = await db_client.get_plan_price(plan_price_id)

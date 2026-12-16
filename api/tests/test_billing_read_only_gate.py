@@ -127,6 +127,7 @@ ALLOW_PREFIXES = (
     "/billing",  # must stay usable to pay
     "/plans",  # legacy purchase flow
     "/superuser",  # super admin only
+    "/developer",  # platform developer only
     "/partner",  # partner org management
     "/public",  # unauthenticated embeds/agents
     "/telephony",  # provider webhooks and runs: gated by the run gate

@@ -95,13 +95,13 @@ Do these in order. Each step assumes the previous one passed.
 
 This is an ordered list for the engineering team, not for the gateway owner.
 
-1. Deploy the schema and ledger code. Nothing reads it yet.
-2. Deploy the dual write, so the old and new paths stay in step.
-3. Run the backfill: `python -m scripts.billing_backfill`.
-4. Run reconciliation nightly and on demand, and fix any drift.
-5. After three clean days, super admin sets `billing.flags.ledger_reads = true`. From then on the ledger is the source of truth.
-6. Ship new checkout, subscriptions, trial, and the read-only gate on top of the ledger.
-7. Run the cleanup slice to remove the old write paths.
+1. Deploy and run migrations. `v42_023` copies each existing plan's USD price to the new price list.
+2. In **Super admin → Billing**, set a price in every other currency you sell in. INR has no USD fallback, so Indian buyers see no plans until INR prices exist.
+3. Run the cutover (Cutover tab), then turn on **Ledger reads** straight away. From then on the ledger decides who can call.
+4. Check the invariants on the Cutover tab are clean.
+5. Later, run the cleanup slice to remove the old write paths.
+
+Until **Ledger reads** is on, checkout returns `503 billing_not_enabled`: purchases add minutes to the ledger, and calls would not see them.
 
 Existing Stripe purchases are sandbox test payments and are wiped. Every org starts the ledger at zero.
 

@@ -43,6 +43,14 @@ def _no_redis(monkeypatch):
     monkeypatch.setattr(checkout_mod.rate_limiter, "acquire_token", ok)
 
 
+@pytest.fixture(autouse=True)
+def _ledger_on(monkeypatch):
+    async def on():
+        return True
+
+    monkeypatch.setattr(checkout_mod, "ledger_reads_enabled", on)
+
+
 @pytest.fixture
 def stripe():
     p = FakeProvider(code="stripe")
@@ -319,3 +327,19 @@ async def test_checkout_strict_geo(db, stripe, razorpay, monkeypatch):
         monkeypatch.setattr(geo, "BILLING_DEV_COUNTRY", "")  # unknown: fail closed
         r = await c.post("/billing/checkout", json={"plan_price_id": prices["INR"]})
         assert (r.status_code, r.json()["detail"]["code"]) == (409, "country_unverified")
+
+
+async def test_checkout_refused_while_calls_ignore_the_ledger(db, stripe, monkeypatch):
+    """Flag off: the call gate reads the old tables, so ledger minutes are unusable."""
+
+    async def off():
+        return False
+
+    monkeypatch.setattr(checkout_mod, "ledger_reads_enabled", off)
+    org, admin, _ = await _org(db)
+    _, prices = await _plan(db)
+    async with _client(admin) as c:
+        r = await c.post("/billing/checkout", json={"plan_price_id": prices["USD"]})
+    assert r.status_code == 503
+    assert r.json()["detail"]["code"] == "billing_not_enabled"
+    assert await db.list_payments(org) == []
