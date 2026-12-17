@@ -2,7 +2,11 @@
 
 from typing import Any
 
+from pipecat.observers.user_bot_latency_observer import LatencyBreakdown, MeasuredFrom
 from pipecat.utils.enums import RealtimeFeedbackType
+
+# Ours rather than pipecat's: stored in the run logs only, never sent live.
+LATENCY_BREAKDOWN_EVENT = "rtf-latency-breakdown"
 
 
 def build_node_transition_event(
@@ -119,6 +123,26 @@ def build_ttfb_metric_event(
             "ttfb_seconds": ttfb_seconds,
             "processor": processor,
             "model": model,
+        },
+    }
+
+
+def build_latency_breakdown_event(
+    breakdown: LatencyBreakdown,
+) -> dict[str, Any] | None:
+    """Where one turn's response time went, or None for the greeting."""
+    if breakdown.measured_from is not MeasuredFrom.USER_SILENCE:
+        return None
+    return {
+        "type": LATENCY_BREAKDOWN_EVENT,
+        "payload": {
+            "total_seconds": breakdown.total_secs,
+            "turn_end_seconds": breakdown.user_turn_secs,
+            "used_tools": bool(breakdown.function_calls),
+            "stages": [
+                {"key": c.key, "owner": c.owner, "seconds": c.duration_secs}
+                for c in breakdown.contributions
+            ],
         },
     }
 

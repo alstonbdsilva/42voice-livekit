@@ -56,6 +56,8 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
+import { LatencyPanel } from "./LatencyPanel";
+
 const RANGES = [7, 14, 30, 90] as const;
 const REFRESH_MS = 15_000;
 const GRID = <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} strokeOpacity={0.1} vertical={false} />;
@@ -430,6 +432,8 @@ export default function WorkflowAnalyticsPage() {
                                 </ul>
                             </Panel>
                         </div>
+
+                        <LatencyPanel workflowId={data.workflow_id} />
 
                         {/* Recent calls */}
                         <Panel

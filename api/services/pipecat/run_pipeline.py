@@ -15,6 +15,7 @@ from api.schemas.workflow_configurations import (
     DEFAULT_SMART_TURN_STOP_SECS,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_TURN_START_STRATEGY,
+    DEFAULT_USER_SPEECH_TIMEOUT,
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
@@ -52,6 +53,7 @@ from api.services.pipecat.pipeline_metrics_aggregator import PipelineMetricsAggr
 from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
 from api.services.pipecat.processors.answer_supervisor import AnswerSupervisor
 from api.services.pipecat.realtime_feedback_events import (
+    build_latency_breakdown_event,
     build_node_transition_event,
 )
 from api.services.pipecat.realtime_feedback_observer import (
@@ -247,7 +249,13 @@ def _create_non_realtime_user_turn_stop_strategies(
             )
         ]
 
-    return [SpeechTimeoutUserTurnStopStrategy()]
+    return [
+        SpeechTimeoutUserTurnStopStrategy(
+            user_speech_timeout=float(
+                run_configs.get("user_speech_timeout") or DEFAULT_USER_SPEECH_TIMEOUT
+            )
+        )
+    ]
 
 
 def _create_realtime_user_turn_config(provider: str, model: str | None = None):
@@ -1260,6 +1268,15 @@ async def _run_pipeline_impl(
                 await in_memory_logs_buffer.append(message)
             except Exception as e:
                 logger.error(f"Failed to append latency to logs buffer: {e}")
+
+        @task.user_bot_latency_observer.event_handler("on_latency_breakdown")
+        async def on_latency_breakdown(observer, breakdown):
+            try:
+                event = build_latency_breakdown_event(breakdown)
+                if event:
+                    await in_memory_logs_buffer.append(event)
+            except Exception as e:
+                logger.error(f"Failed to append latency breakdown to logs buffer: {e}")
 
     # Register turn log handlers for all call types (WebRTC and telephony)
     register_turn_log_handlers(

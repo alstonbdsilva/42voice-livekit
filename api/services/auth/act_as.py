@@ -45,7 +45,8 @@ ACT_AS_ROUTES: frozenset[tuple[str, str]] = frozenset(
     | _routes(("GET",), "/workflow/count", "/workflow/fetch", "/workflow/summary",
               "/workflow/fetch/{workflow_id}", "/workflow/{workflow_id}/versions",
               "/workflow/{workflow_id}/runs", "/workflow/{workflow_id}/runs/{run_id}",
-              "/workflow/{workflow_id}/analytics", "/workflow/{workflow_id}/report")
+              "/workflow/{workflow_id}/analytics", "/workflow/{workflow_id}/latency",
+              "/workflow/{workflow_id}/report")
     | _routes(("POST",), "/workflow/{workflow_id}/validate", "/workflow/{workflow_id}/publish",
               "/workflow/{workflow_id}/create-draft", "/workflow/{workflow_id}/duplicate",
               "/workflow/{workflow_id}/runs")

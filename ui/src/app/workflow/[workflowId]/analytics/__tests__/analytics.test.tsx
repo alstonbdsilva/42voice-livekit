@@ -5,7 +5,7 @@ import type { WorkflowAnalyticsResponse } from "@/client/types.gen";
 
 import WorkflowAnalyticsPage from "../page";
 
-const api = vi.hoisted(() => ({ fetch: vi.fn() }));
+const api = vi.hoisted(() => ({ fetch: vi.fn(), latency: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
     useParams: () => ({ workflowId: "6" }),
@@ -16,6 +16,7 @@ vi.mock("@/lib/auth", () => ({
 }));
 vi.mock("@/client/sdk.gen", () => ({
     getWorkflowAnalyticsApiV1WorkflowWorkflowIdAnalyticsGet: api.fetch,
+    getWorkflowLatencyApiV1WorkflowWorkflowIdLatencyGet: api.latency,
 }));
 
 const kpis = {
@@ -68,6 +69,17 @@ function payload(overrides: Partial<WorkflowAnalyticsResponse> = {}): WorkflowAn
     };
 }
 
+const none = { count: 0, p50_ms: null, p95_ms: null };
+const latency = {
+    calls: 2,
+    turns: {
+        total: { count: 8, p50_ms: 1400, p95_ms: 2100 },
+        turn_end: { count: 8, p50_ms: 810, p95_ms: 900 },
+        stages: [{ key: "llm_inference", count: 8, p50_ms: 420, p95_ms: 700 }],
+    },
+    tool_turns: { total: none, turn_end: none, stages: [] },
+};
+
 beforeAll(() => {
     globalThis.ResizeObserver = class {
         observe() {}
@@ -78,9 +90,23 @@ beforeAll(() => {
 
 beforeEach(() => {
     api.fetch.mockReset();
+    api.latency.mockReset().mockResolvedValue({ data: latency });
 });
 
 describe("agent analytics page", () => {
+    it("shows response time per stage, and says so when nothing was measured", async () => {
+        api.fetch.mockResolvedValue({ data: payload() });
+        const { unmount } = render(<WorkflowAnalyticsPage />);
+        await waitFor(() => expect(screen.getByText("Llm Inference")).toBeTruthy());
+        expect(screen.getByText("1,400 ms")).toBeTruthy();
+        expect(screen.queryByText("Turns that used a tool")).toBeNull();
+        unmount();
+
+        api.latency.mockResolvedValue({ data: { ...latency, calls: 0 } });
+        render(<WorkflowAnalyticsPage />);
+        await waitFor(() => expect(screen.getByText(/No response times recorded yet/)).toBeTruthy());
+    });
+
     it("renders KPIs, charts and recent calls from the API", async () => {
         api.fetch.mockResolvedValue({ data: payload() });
         render(<WorkflowAnalyticsPage />);

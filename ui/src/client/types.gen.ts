@@ -7911,6 +7911,10 @@ export type WorkflowConfigurationDefaults = {
      */
     turn_stop_strategy?: 'transcription' | 'turn_analyzer';
     /**
+     * User Speech Timeout
+     */
+    user_speech_timeout?: number;
+    /**
      * Dictionary
      */
     dictionary?: string;
@@ -17231,6 +17235,41 @@ export type GetWorkflowAnalyticsData = {
         Authorization?: string | null;
     };
     url: '/api/v1/workflow/{workflow_id}/analytics';
+};
+
+export type LatencyStat = {
+    count: number;
+    p50_ms: number | null;
+    p95_ms: number | null;
+};
+
+export type LatencyStage = LatencyStat & {
+    key: string;
+};
+
+export type LatencyTurnGroup = {
+    total: LatencyStat;
+    turn_end: LatencyStat;
+    stages: Array<LatencyStage>;
+};
+
+export type WorkflowLatencyResponse = {
+    calls: number;
+    turns: LatencyTurnGroup;
+    tool_turns: LatencyTurnGroup;
+};
+
+export type GetWorkflowLatencyData = {
+    path: {
+        workflow_id: number;
+    };
+    query?: {
+        limit?: number;
+    };
+    headers?: {
+        Authorization?: string | null;
+    };
+    url: '/api/v1/workflow/{workflow_id}/latency';
 };
 
 export type DashboardHourlyPoint = {

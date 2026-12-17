@@ -291,6 +291,7 @@ function GeneralSection({
     const [turnStopStrategy, setTurnStopStrategy] = useState<TurnStopStrategy>(
         workflowConfigurations.turn_stop_strategy,
     );
+    const [userSpeechTimeout, setUserSpeechTimeout] = useState(workflowConfigurations.user_speech_timeout);
     const [contextCompactionEnabled, setContextCompactionEnabled] = useState(
         workflowConfigurations.context_compaction_enabled,
     );
@@ -344,6 +345,7 @@ function GeneralSection({
             turnStartStrategy !== workflowConfigurations.turn_start_strategy ||
             turnStartMinWords !== workflowConfigurations.turn_start_min_words ||
             turnStopStrategy !== workflowConfigurations.turn_stop_strategy ||
+            userSpeechTimeout !== workflowConfigurations.user_speech_timeout ||
             contextCompactionEnabled !== workflowConfigurations.context_compaction_enabled ||
             JSON.stringify(normalizedCallDispositions) !==
                 JSON.stringify(workflowConfigurations.call_dispositions) ||
@@ -354,7 +356,7 @@ function GeneralSection({
             JSON.stringify(externalPbxLeadHeaders) !==
             JSON.stringify(workflowConfigurations.external_pbx_lead_headers)
         );
-    }, [name, workflowName, ambientNoiseConfig, maxCallDuration, maxUserIdleTimeout, smartTurnStopSecs, turnStartStrategy, turnStartMinWords, turnStopStrategy, contextCompactionEnabled, normalizedCallDispositions, includeTranscriptEndTimestamps, externalPbxFieldMappings, externalPbxLeadHeaders, workflowConfigurations]);
+    }, [name, workflowName, ambientNoiseConfig, maxCallDuration, maxUserIdleTimeout, smartTurnStopSecs, turnStartStrategy, turnStartMinWords, turnStopStrategy, userSpeechTimeout, contextCompactionEnabled, normalizedCallDispositions, includeTranscriptEndTimestamps, externalPbxFieldMappings, externalPbxLeadHeaders, workflowConfigurations]);
 
     useUnsavedChanges("general", isDirty);
 
@@ -430,6 +432,7 @@ function GeneralSection({
                     turn_start_strategy: turnStartStrategy,
                     turn_start_min_words: turnStartMinWords,
                     turn_stop_strategy: turnStopStrategy,
+                    user_speech_timeout: userSpeechTimeout,
                     context_compaction_enabled: contextCompactionEnabled,
                     call_dispositions: normalizedCallDispositions,
                     transcript_configuration: {
@@ -636,6 +639,28 @@ function GeneralSection({
                                 : "Best for longer responses with natural pauses. Uses ML model to detect end of turn."}
                         </p>
                     </div>
+                    {turnStopStrategy === "transcription" && (
+                        <div className="space-y-2">
+                            <Label htmlFor="user_speech_timeout" className="text-xs">
+                                Pause Before Replying (seconds)
+                            </Label>
+                            <Input
+                                id="user_speech_timeout"
+                                type="number"
+                                step="0.1"
+                                min="0.1"
+                                max="3"
+                                value={userSpeechTimeout}
+                                onChange={(e) => {
+                                    const value = parseFloat(e.target.value);
+                                    if (!isNaN(value) && value >= 0.1 && value <= 3) setUserSpeechTimeout(value);
+                                }}
+                            />
+                            <p className="text-xs text-muted-foreground">
+                                How long to wait for the caller to continue. Lower replies sooner but may cut off slow speakers. Default: 0.6 seconds
+                            </p>
+                        </div>
+                    )}
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
                             <Label htmlFor="smart_turn_stop_secs" className="text-xs">
@@ -644,7 +669,7 @@ function GeneralSection({
                             <Input
                                 id="smart_turn_stop_secs"
                                 type="number"
-                                step="0.5"
+                                step="0.1"
                                 min="0.5"
                                 max="10"
                                 value={smartTurnStopSecs}

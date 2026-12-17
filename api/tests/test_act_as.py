@@ -427,7 +427,7 @@ def test_allowlist_never_covers_excluded_surfaces():
 
 
 # Snapshot: changing the act-as surface must be a deliberate edit here too.
-EXPECTED_COUNT = 122
+EXPECTED_COUNT = 123
 
 
 def test_allowlist_snapshot():

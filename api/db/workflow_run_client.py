@@ -16,7 +16,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
-from api.enums import CallType, StorageBackend
+from api.enums import CallType, StorageBackend, WorkflowRunMode
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
@@ -640,6 +640,24 @@ class WorkflowRunClient(BaseDBClient):
                 }
                 for r in result.all()
             ]
+
+    async def get_recent_call_feedback_events(
+        self, workflow_id: int, organization_id: int, limit: int
+    ) -> list[list[dict] | None]:
+        """Feedback events of the latest voice calls, one entry per call."""
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel.logs["realtime_feedback_events"])
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.workflow_id == workflow_id,
+                    WorkflowModel.organization_id == organization_id,
+                    WorkflowRunModel.mode != WorkflowRunMode.TEXTCHAT.value,
+                )
+                .order_by(WorkflowRunModel.created_at.desc())
+                .limit(limit)
+            )
+            return list(result.scalars().all())
 
     async def get_workflow_run_owner(
         self, run_id: int

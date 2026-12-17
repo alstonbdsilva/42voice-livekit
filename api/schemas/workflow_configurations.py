@@ -26,6 +26,14 @@ DEFAULT_SMART_TURN_STOP_SECS = 2.0
 DEFAULT_TURN_START_STRATEGY = "default"
 DEFAULT_TURN_START_MIN_WORDS = 3
 DEFAULT_TURN_STOP_STRATEGY = "transcription"
+# Seconds the plain timer waits, after VAD stop, for the caller to carry on.
+DEFAULT_USER_SPEECH_TIMEOUT = 0.6
+# Written into every newly created agent. The DEFAULT_* values above still
+# decide what an agent without these keys does, so existing agents keep theirs.
+NEW_AGENT_TURN_CONFIGURATION = {
+    "turn_stop_strategy": "turn_analyzer",
+    "smart_turn_stop_secs": 1.2,
+}
 DEFAULT_CONTEXT_COMPACTION_ENABLED = False
 MAX_CALL_REPORT_EMAILS = 10
 MAX_CALL_REPORT_EMAIL_LENGTH = 254
@@ -163,6 +171,9 @@ class WorkflowConfigurationDefaults(BaseModel):
     turn_start_min_words: int = DEFAULT_TURN_START_MIN_WORDS
     turn_stop_strategy: Literal["transcription", "turn_analyzer"] = (
         DEFAULT_TURN_STOP_STRATEGY
+    )
+    user_speech_timeout: float = Field(
+        default=DEFAULT_USER_SPEECH_TIMEOUT, ge=0.1, le=3.0
     )
     dictionary: str = ""
     context_compaction_enabled: bool = DEFAULT_CONTEXT_COMPACTION_ENABLED

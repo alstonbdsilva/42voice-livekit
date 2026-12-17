@@ -30,7 +30,10 @@ from api.enums import (
 )
 from api.schemas.ai_model_configuration import OrganizationAIModelConfigurationV2
 from api.schemas.workflow import WorkflowRunResponseSchema
-from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
+from api.schemas.workflow_configurations import (
+    NEW_AGENT_TURN_CONFIGURATION,
+    WorkflowConfigurationDefaults,
+)
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import (
     ActingInOrganization,
@@ -72,6 +75,7 @@ from api.services.workflow.analytics import build_workflow_analytics
 from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
 from api.services.workflow.errors import ItemKind, WorkflowError
+from api.services.workflow.latency import build_latency_summary
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow.run_usage_response import (
     format_public_cost_info,
@@ -509,6 +513,7 @@ async def create_workflow(
         workflow_definition,
         user.id,
         user.selected_organization_id,
+        workflow_configurations=dict(NEW_AGENT_TURN_CONFIGURATION),
     )
 
     capture_event(
@@ -587,13 +592,11 @@ async def create_workflow_from_template(
             except TriggerPathConflictError as e:
                 raise HTTPException(status_code=409, detail=str(e))
 
-        workflow_configurations = None
+        workflow_configurations = dict(NEW_AGENT_TURN_CONFIGURATION)
         if request.platform_model_configuration_id is not None:
-            workflow_configurations = {
-                WORKFLOW_PLATFORM_MODEL_CONFIGURATION_ID_KEY: (
-                    request.platform_model_configuration_id
-                )
-            }
+            workflow_configurations[WORKFLOW_PLATFORM_MODEL_CONFIGURATION_ID_KEY] = (
+                request.platform_model_configuration_id
+            )
 
         workflow = await db_client.create_workflow(
             name=name,
@@ -1656,6 +1659,54 @@ async def get_workflow_analytics(
     )
 
 
+class LatencyStat(BaseModel):
+    count: int
+    p50_ms: int | None
+    p95_ms: int | None
+
+
+class LatencyStage(LatencyStat):
+    key: str
+
+
+class LatencyTurnGroup(BaseModel):
+    total: LatencyStat
+    turn_end: LatencyStat
+    stages: List[LatencyStage]
+
+
+class WorkflowLatencyResponse(BaseModel):
+    calls: int
+    turns: LatencyTurnGroup
+    tool_turns: LatencyTurnGroup
+
+
+@router.get("/{workflow_id}/latency")
+async def get_workflow_latency(
+    workflow_id: int,
+    limit: int = Query(100, ge=1, le=200, description="Most recent calls to cover"),
+    user: UserModel = Depends(get_user_for_workflow),
+) -> WorkflowLatencyResponse:
+    """Response time per stage of a turn, over the agent's most recent calls."""
+    if not user.selected_organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+
+    workflow = await db_client.get_workflow(
+        workflow_id,
+        user_id=await user_id_scope(user),
+        organization_id=user.selected_organization_id,
+    )
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+
+    runs = await db_client.get_recent_call_feedback_events(
+        workflow_id=workflow_id,
+        organization_id=user.selected_organization_id,
+        limit=limit,
+    )
+    return WorkflowLatencyResponse(**build_latency_summary(runs))
+
+
 class WorkflowRunsResponse(BaseModel):
     runs: List[WorkflowRunResponseSchema]
     total_count: int
@@ -1837,6 +1888,7 @@ async def duplicate_workflow_template(
         workflow_def,
         user.id,
         user.selected_organization_id,
+        workflow_configurations=dict(NEW_AGENT_TURN_CONFIGURATION),
     )
 
     if trigger_paths:

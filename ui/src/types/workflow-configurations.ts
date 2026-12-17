@@ -142,6 +142,7 @@ type WorkflowConfigurationBase = Omit<
     | "turn_start_strategy"
     | "turn_start_min_words"
     | "turn_stop_strategy"
+    | "user_speech_timeout"
     | "dictionary"
     | "context_compaction_enabled"
     | "call_dispositions"
@@ -159,6 +160,7 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     turn_start_strategy: TurnStartStrategy;  // Strategy for detecting start of user turn/interruption
     turn_start_min_words: number;  // Minimum transcribed words required for minimum-word interruptions
     turn_stop_strategy: TurnStopStrategy;  // Strategy for detecting end of user turn
+    user_speech_timeout: number;  // Seconds the plain timer waits for the caller to continue
     dictionary?: string;  // Comma-separated words for voice agent to listen for
     voicemail_detection?: VoicemailDetectionConfiguration;
     transcript_configuration: TranscriptConfiguration;
@@ -186,6 +188,7 @@ const FALLBACK_WORKFLOW_CONFIGURATIONS: WorkflowConfigurations = {
     turn_start_strategy: 'default',  // Default to platform-chosen user turn start detection
     turn_start_min_words: DEFAULT_TURN_START_MIN_WORDS,
     turn_stop_strategy: 'transcription',  // Default to transcription-based detection
+    user_speech_timeout: 0.6,  // 0.6 seconds
     dictionary: '',
     transcript_configuration: DEFAULT_TRANSCRIPT_CONFIGURATION,
     context_compaction_enabled: false,
