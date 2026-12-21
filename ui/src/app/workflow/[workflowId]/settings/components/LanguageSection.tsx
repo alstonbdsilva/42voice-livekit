@@ -7,26 +7,58 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+    Select,
+    SelectContent,
+    SelectGroup,
+    SelectItem,
+    SelectLabel,
+    SelectSeparator,
+    SelectTrigger,
+    SelectValue,
+} from "@/components/ui/select";
 import { useUnsavedChanges } from "@/context/UnsavedChangesContext";
-import { cn } from "@/lib/utils";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 /** What an agent without a language runs in (the server's DEFAULT_AGENT_LANGUAGE). */
 const DEFAULT_LANGUAGE = "en";
+const MULTI = "multi";
 
-const MODES = [
-    {
-        value: "en",
-        title: "English",
-        text: "Listens for English and always replies in English, whatever language the caller uses. This is the default.",
-    },
-    {
-        value: "multi",
-        title: "Multilingual",
-        text: "Understands and replies in the caller's language, such as Hindi or Marathi.",
-    },
+/**
+ * Single languages the agent can be locked to. Codes match the server's
+ * LANGUAGE_NAMES (api/services/agent_language.py). Accents can be added later as
+ * regional codes such as "en-GB" or "es-MX"; the server already accepts them.
+ */
+const LANGUAGES: { value: string; label: string }[] = [
+    { value: "en", label: "English" },
+    { value: "ar", label: "Arabic" },
+    { value: "bn", label: "Bengali" },
+    { value: "nl", label: "Dutch" },
+    { value: "fr", label: "French" },
+    { value: "de", label: "German" },
+    { value: "gu", label: "Gujarati" },
+    { value: "hi", label: "Hindi" },
+    { value: "it", label: "Italian" },
+    { value: "ja", label: "Japanese" },
+    { value: "kn", label: "Kannada" },
+    { value: "ml", label: "Malayalam" },
+    { value: "mr", label: "Marathi" },
+    { value: "pt", label: "Portuguese" },
+    { value: "pa", label: "Punjabi" },
+    { value: "ru", label: "Russian" },
+    { value: "es", label: "Spanish" },
+    { value: "ta", label: "Tamil" },
+    { value: "te", label: "Telugu" },
+    { value: "ur", label: "Urdu" },
 ];
+
+function describe(language: string, label: string): string {
+    if (language === MULTI) {
+        return "Understands and replies in the caller's language.";
+    }
+    const suffix = language === DEFAULT_LANGUAGE ? " This is the default." : "";
+    return `Listens for ${label} and always replies in ${label}, whatever language the caller uses.${suffix} Pick a voice that can speak ${label}.`;
+}
 
 interface LanguageSectionProps {
     workflowConfigurations: WorkflowConfigurations;
@@ -41,16 +73,21 @@ export function LanguageSection({ workflowConfigurations, workflowName, onSave, 
     const [isSaving, setIsSaving] = useState(false);
 
     // A language set elsewhere (e.g. "hi-IN" through the API) stays selectable.
-    const modes = MODES.some((mode) => mode.value === saved)
-        ? MODES
-        : [...MODES, { value: saved, title: saved, text: "Set through the API." }];
+    const languages =
+        saved === MULTI || LANGUAGES.some((option) => option.value === saved)
+            ? LANGUAGES
+            : [...LANGUAGES, { value: saved, label: `${saved} (set through the API)` }];
+    const label =
+        language === MULTI
+            ? "Multilingual"
+            : (languages.find((option) => option.value === language)?.label ?? language);
 
     const isDirty = language !== saved;
     useUnsavedChanges("language", isDirty);
 
     const handleSave = async () => {
         const next: WorkflowConfigurations = { ...workflowConfigurations, language };
-        if (language !== "multi") {
+        if (language !== MULTI) {
             delete next.supported_languages;
         }
         setIsSaving(true);
@@ -75,30 +112,26 @@ export function LanguageSection({ workflowConfigurations, workflowName, onSave, 
                     The language this agent listens and speaks in. Other agents are not affected.
                 </CardDescription>
             </CardHeader>
-            <CardContent>
-                <RadioGroup value={language} onValueChange={setLanguage} className="grid gap-3 sm:grid-cols-2">
-                    {modes.map((mode) => (
-                        <Label
-                            key={mode.value}
-                            htmlFor={`language-${mode.value}`}
-                            className={cn(
-                                "flex cursor-pointer items-start gap-3 rounded-lg border p-4 font-normal transition-colors",
-                                language === mode.value ? "border-primary bg-primary/10" : "hover:bg-muted/50",
-                            )}
-                        >
-                            <RadioGroupItem
-                                value={mode.value}
-                                id={`language-${mode.value}`}
-                                aria-label={mode.title}
-                                className="mt-0.5"
-                            />
-                            <span className="space-y-1">
-                                <span className="block text-sm font-medium">{mode.title}</span>
-                                <span className="block text-xs leading-relaxed text-muted-foreground">{mode.text}</span>
-                            </span>
-                        </Label>
-                    ))}
-                </RadioGroup>
+            <CardContent className="space-y-2">
+                <Label htmlFor="agent-language">Agent language</Label>
+                <Select value={language} onValueChange={setLanguage}>
+                    <SelectTrigger id="agent-language" className="w-full sm:w-72">
+                        <SelectValue placeholder="Select a language" />
+                    </SelectTrigger>
+                    <SelectContent>
+                        <SelectItem value={MULTI}>Multilingual</SelectItem>
+                        <SelectSeparator />
+                        <SelectGroup>
+                            <SelectLabel>One language only</SelectLabel>
+                            {languages.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                    {option.label}
+                                </SelectItem>
+                            ))}
+                        </SelectGroup>
+                    </SelectContent>
+                </Select>
+                <p className="text-xs leading-relaxed text-muted-foreground">{describe(language, label)}</p>
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
                 {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
