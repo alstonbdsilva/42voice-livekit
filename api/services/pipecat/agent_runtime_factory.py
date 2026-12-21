@@ -35,6 +35,7 @@ from api.services.pipecat.service_factory import (
 from api.services.workflow.agent_runtime import AgentRuntime, new_visit_id
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.run_creation import definition_to_run
+from api.services.agent_language import resolve_agent_language
 from api.services.workflow.workflow_graph import WorkflowGraph
 from pipecat.pipeline.worker import PipelineWorker
 
@@ -163,6 +164,7 @@ class AgentRuntimeFactory:
         workflow_graph = WorkflowGraph(
             ReactFlowDTO.model_validate(definition.workflow_json),
             skip_instance_constraints_for={"trigger"},
+            language_rule=resolve_agent_language(run_configs).prompt_rule,
         )
 
         llm = create_llm_service(user_config, correlation_id=self._mps_correlation_id)

@@ -222,6 +222,25 @@ class WorkflowConfigurationDefaults(BaseModel):
             "voice setup."
         ),
     )
+    language: str | None = Field(
+        default=None,
+        pattern=r"^(multi|[A-Za-z]{2,3}(-[A-Za-z]{2})?)$",
+        description=(
+            "Language this agent listens and speaks in: a code such as 'en', "
+            "'en-IN' or 'hi-IN', or 'multi' to follow the caller's language. "
+            "Unset => the platform default (English)."
+        ),
+    )
+    supported_languages: list[
+        Annotated[str, Field(pattern=r"^[A-Za-z]{2,3}(-[A-Za-z]{2})?$")]
+    ] | None = Field(
+        default=None,
+        max_length=10,
+        description=(
+            "With language 'multi': the languages the agent may reply in. The "
+            "first one is used when the caller speaks something else."
+        ),
+    )
 
     @field_validator("call_report_emails", mode="before")
     @classmethod

@@ -1173,6 +1173,13 @@ class ElevenlabsTTSConfiguration(BaseServiceConfiguration):
         description="ElevenLabs voice ID from your Voice Library.",
     )
     speed: float = Field(default=1.0, ge=0.1, le=2.0, description="Speed of the voice.")
+    language: str | None = Field(
+        default=None,
+        description=(
+            "Language code sent to models that accept one (e.g. 'en'). Set from "
+            "the agent's language; leave unset to let the model choose."
+        ),
+    )
     model: str = Field(
         default="eleven_flash_v2_5",
         description="ElevenLabs TTS model.",

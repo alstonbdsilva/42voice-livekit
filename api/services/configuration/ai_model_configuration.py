@@ -320,9 +320,11 @@ async def get_effective_ai_model_configuration_for_workflow(
         workflow_configurations=workflow_configurations,
     )
     # Applied last so it also holds when global models are enforced.
+    from api.services.agent_language import apply_agent_language
     from api.services.agent_voice import apply_agent_voice
 
-    return apply_agent_voice(effective, workflow_configurations)
+    effective = apply_agent_voice(effective, workflow_configurations)
+    return apply_agent_language(effective, workflow_configurations)
 
 
 async def _resolve_workflow_model_configuration(

@@ -61,6 +61,7 @@ from api.services.workflow.pipecat_engine import (
     FINAL_EXTRACTION_TIMEOUT_SECONDS,
     PipecatEngine,
 )
+from api.services.agent_language import resolve_agent_language
 from api.services.workflow.workflow_graph import WorkflowGraph
 
 TEXT_CHAT_CHECKPOINT_VERSION = 1
@@ -523,6 +524,7 @@ async def execute_text_chat_pending_turn(
     workflow_graph = WorkflowGraph(
         ReactFlowDTO.model_validate(run_definition.workflow_json),
         skip_instance_constraints_for={"trigger"},
+        language_rule=resolve_agent_language(run_configs).prompt_rule,
     )
 
     from api.services.managed_model_services import (

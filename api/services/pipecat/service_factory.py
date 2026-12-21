@@ -730,6 +730,13 @@ def create_tts_service(
         # scheme-less base_url contract.
         _validate_runtime_service_url(user_config.tts.base_url, "base_url")
         elevenlabs_url = _elevenlabs_websocket_url(user_config.tts.base_url)
+        elevenlabs_settings = {}
+        tts_language = getattr(user_config.tts, "language", None)
+        if tts_language:
+            try:
+                elevenlabs_settings["language"] = Language(tts_language)
+            except ValueError:
+                logger.warning(f"ElevenLabs TTS: unknown language {tts_language!r}")
         return ElevenLabsTTSService(
             reconnect_on_error=False,
             api_key=user_config.tts.api_key,
@@ -740,6 +747,7 @@ def create_tts_service(
                 stability=0.8,
                 speed=user_config.tts.speed,
                 similarity_boost=0.75,
+                **elevenlabs_settings,
             ),
             text_filters=[xml_function_tag_filter],
             skip_aggregator_types=["recording_router", "recording"],

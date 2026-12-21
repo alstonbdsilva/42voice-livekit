@@ -234,7 +234,11 @@ class WorkflowGraph:
         dto: ReactFlowDTO,
         *,
         skip_instance_constraints_for: Set[str] | None = None,
+        language_rule: str | None = None,
     ):
+        # From the agent's language setting; appended to every node's system
+        # prompt.
+        self.language_rule = language_rule
         # Build adjacency list from validated DTO nodes. Core node comparisons
         # still use NodeType string enums; integration nodes remain plain
         # strings and resolve constraints through node specs.

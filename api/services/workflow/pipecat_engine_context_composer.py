@@ -80,6 +80,10 @@ def compose_system_prompt_for_node(
     if has_recordings and "RECORDING_ID:" in formatted_node_prompt:
         parts.append(RECORDING_RESPONSE_MODE_INSTRUCTIONS)
 
+    language_rule = getattr(workflow, "language_rule", None)
+    if language_rule:
+        parts.append(language_rule)
+
     return "\n\n".join(parts)
 
 

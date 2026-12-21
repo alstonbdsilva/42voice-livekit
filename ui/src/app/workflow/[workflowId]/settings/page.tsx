@@ -71,6 +71,7 @@ import {
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
 import { EmailReportsSection } from "./components/EmailReportsSection";
+import { LanguageSection } from "./components/LanguageSection";
 import { VoiceConfigurationSection } from "./components/VoiceConfigurationSection";
 
 // ---------------------------------------------------------------------------
@@ -1838,7 +1839,13 @@ function WorkflowSettingsInner({
                             </div>
 
                             {/* Template Variables */}
-                            <div className={activeSection === "voice" ? "" : "hidden"}>
+                            <div className={activeSection === "voice" ? "space-y-6" : "hidden"}>
+                            <LanguageSection
+                                workflowConfigurations={resolvedWorkflowConfigurationsForRender}
+                                workflowName={workflowName || workflow.name}
+                                onSave={saveWorkflowConfigurations}
+                                publishReminder={PUBLISH_WORKFLOW_REMINDER}
+                            />
                             <VoiceConfigurationSection
                                 workflowConfigurations={resolvedWorkflowConfigurationsForRender}
                                 workflowName={workflowName || workflow.name}

@@ -13,6 +13,10 @@ FILLER_SOUND_PROBABILITY = 0.0
 
 VOICEMAIL_RECORDING_DURATION = 5.0
 
+# Language an agent listens and speaks in when it has none set ("multi" to
+# auto-detect). See api/services/agent_language.py.
+DEFAULT_AGENT_LANGUAGE = (os.getenv("DEFAULT_AGENT_LANGUAGE") or "en").strip()
+
 # Langfuse Configuration
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST")
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")

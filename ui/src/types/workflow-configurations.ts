@@ -96,6 +96,9 @@ export const DEFAULT_TRANSCRIPT_CONFIGURATION: TranscriptConfiguration = {
     include_end_timestamps: false,
 };
 
+// An agent's language: a code such as "en" or "hi-IN", or "multi". Unset => English.
+export type AgentLanguage = string;
+
 export interface AgentVoiceSelection {
     provider: 'elevenlabs';
     voice_id: string;
@@ -150,6 +153,8 @@ type WorkflowConfigurationBase = Omit<
     | "external_pbx_field_mappings"
     | "external_pbx_lead_headers"
     | "agent_voice"
+    | "language"
+    | "supported_languages"
 >;
 
 export type WorkflowConfigurations = WorkflowConfigurationBase & {
@@ -172,6 +177,8 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     call_report_outbound?: boolean;  // Email the report for outbound calls too (inbound always)
     call_report_emails?: string[];  // Extra recipients of the post-call report email (besides the agent owner)
     agent_voice?: AgentVoiceSelection | null;  // ElevenLabs voice picked for this agent
+    language?: AgentLanguage | null;  // Unset => platform default (English)
+    supported_languages?: string[] | null;  // With language "multi": languages the agent may reply in
     model_overrides?: ModelOverrides;  // Per-workflow model configuration overrides
     model_configuration_v2_override?: OrganizationAiModelConfigurationV2;  // Full v2 model configuration override
     [key: string]: unknown;  // Allow additional properties for future configurations
