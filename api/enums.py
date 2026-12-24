@@ -242,6 +242,7 @@ class ToolCategory(Enum):
     TRANSFER_CALL = "transfer_call"  # Transfer call to phone number (Twilio only)
     TRANSFER_AGENT = "transfer_agent"  # Hand the live call to another Voice42 agent
     CALCULATOR = "calculator"  # Built-in calculator tool
+    DTMF = "dtmf"  # Send and receive phone keypad tones
     NATIVE = "native"  # Built-in integrations (future: dtmf_input)
     INTEGRATION = "integration"  # Third-party integrations (future: Google Calendar, Salesforce, etc.)
     MCP = "mcp"  # Customer-provided MCP server exposing a tool catalog

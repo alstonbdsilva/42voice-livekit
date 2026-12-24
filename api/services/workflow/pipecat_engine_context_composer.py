@@ -52,6 +52,7 @@ def compose_system_prompt_for_node(
     workflow: "WorkflowGraph",
     format_prompt: Callable[[str], str],
     has_recordings: bool,
+    dtmf_guidance: Optional[str] = None,
 ) -> str:
     """Compose the full system prompt text for a workflow node.
 
@@ -83,6 +84,9 @@ def compose_system_prompt_for_node(
     language_rule = getattr(workflow, "language_rule", None)
     if language_rule:
         parts.append(language_rule)
+
+    if dtmf_guidance:
+        parts.append(dtmf_guidance)
 
     return "\n\n".join(parts)
 

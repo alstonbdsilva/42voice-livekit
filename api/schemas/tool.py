@@ -27,6 +27,7 @@ ToolCategoryValue = Literal[
     "transfer_call",
     "transfer_agent",
     "calculator",
+    "dtmf",
     "native",
     "integration",
     "mcp",
@@ -580,6 +581,71 @@ class CalculatorToolDefinition(BaseModel):
     type: Literal["calculator"] = Field(description="Tool type.")
 
 
+class DtmfToolConfig(BaseModel):
+    """Configuration for sending and receiving DTMF keypad tones."""
+
+    enable_send: bool = Field(
+        default=True,
+        description="Allow the agent to send DTMF digits with send_dtmf.",
+    )
+    enable_receive: bool = Field(
+        default=True,
+        description="Capture caller keypad digits and deliver them to the agent.",
+    )
+    inter_digit_timeout_secs: float = Field(
+        default=2.0,
+        ge=0.3,
+        le=10.0,
+        description="Idle time after the last digit before a sequence is flushed.",
+    )
+    termination_digit: str = Field(
+        default="#",
+        description="Key that immediately completes a received sequence. Empty disables the terminator.",
+    )
+    prefix: str = Field(
+        default="DTMF: ",
+        max_length=32,
+        description="Prefix added to aggregated keypad input so the agent can recognize it.",
+    )
+    digit_duration_ms: int = Field(
+        default=250,
+        ge=70,
+        le=1000,
+        description="Duration of each outbound DTMF tone in milliseconds.",
+    )
+    inter_digit_gap_ms: int = Field(
+        default=100,
+        ge=50,
+        le=2000,
+        description="Silence between outbound DTMF tones in milliseconds.",
+    )
+
+    @field_validator("termination_digit")
+    @classmethod
+    def validate_termination_digit(cls, value: str) -> str:
+        stripped = value.strip() if isinstance(value, str) else value
+        if stripped in {"", "#", "*"}:
+            return stripped
+        raise ValueError("termination_digit must be '#', '*', or empty")
+
+    @field_validator("prefix")
+    @classmethod
+    def validate_prefix(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("prefix must be a non-empty string")
+        return value
+
+
+class DtmfToolDefinition(BaseModel):
+    """Tool definition for DTMF tools."""
+
+    schema_version: int = Field(default=1, description="Schema version.")
+    type: Literal["dtmf"] = Field(description="Tool type.")
+    config: DtmfToolConfig = Field(
+        default_factory=DtmfToolConfig, description="DTMF configuration."
+    )
+
+
 class McpToolDefinition(BaseModel):
     """Persisted MCP tool definition."""
 
@@ -594,6 +660,7 @@ ToolDefinition = Annotated[
     | TransferCallToolDefinition
     | TransferAgentToolDefinition
     | CalculatorToolDefinition
+    | DtmfToolDefinition
     | McpToolDefinition,
     Field(discriminator="type"),
 ]

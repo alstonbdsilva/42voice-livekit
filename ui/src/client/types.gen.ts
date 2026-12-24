@@ -956,6 +956,32 @@ export type CalculatorToolDefinition = {
 };
 
 /**
+ * DtmfToolConfig
+ *
+ * Configuration for sending and receiving DTMF keypad tones.
+ */
+export type DtmfToolConfig = {
+    enable_send?: boolean;
+    enable_receive?: boolean;
+    inter_digit_timeout_secs?: number;
+    termination_digit?: string;
+    prefix?: string;
+    digit_duration_ms?: number;
+    inter_digit_gap_ms?: number;
+};
+
+/**
+ * DtmfToolDefinition
+ *
+ * Tool definition for DTMF tools.
+ */
+export type DtmfToolDefinition = {
+    schema_version?: number;
+    type: 'dtmf';
+    config?: DtmfToolConfig;
+};
+
+/**
  * CallDispositionCodes
  */
 export type CallDispositionCodes = {
@@ -1831,7 +1857,7 @@ export type CreateToolRequest = {
      *
      * Tool category. Must match definition.type.
      */
-    category?: 'http_api' | 'end_call' | 'transfer_call' | 'transfer_agent' | 'calculator' | 'native' | 'integration' | 'mcp';
+    category?: 'http_api' | 'end_call' | 'transfer_call' | 'transfer_agent' | 'calculator' | 'dtmf' | 'native' | 'integration' | 'mcp';
     /**
      * Icon
      *
@@ -1860,6 +1886,8 @@ export type CreateToolRequest = {
     } & TransferAgentToolDefinition) | ({
         type: 'calculator';
     } & CalculatorToolDefinition) | ({
+        type: 'dtmf';
+    } & DtmfToolDefinition) | ({
         type: 'mcp';
     } & McpToolDefinition);
 };
@@ -7226,6 +7254,8 @@ export type UpdateToolRequest = {
     } & TransferAgentToolDefinition) | ({
         type: 'calculator';
     } & CalculatorToolDefinition) | ({
+        type: 'dtmf';
+    } & DtmfToolDefinition) | ({
         type: 'mcp';
     } & McpToolDefinition) | null;
     /**
@@ -7940,6 +7970,13 @@ export type WorkflowConfigurationDefaults = {
      * External Pbx Lead Headers
      */
     external_pbx_lead_headers?: Array<string>;
+    dtmf_send_enabled?: boolean;
+    dtmf_receive_enabled?: boolean;
+    dtmf_inter_digit_timeout_secs?: number;
+    dtmf_termination_digit?: string;
+    dtmf_prefix?: string;
+    dtmf_digit_duration_ms?: number;
+    dtmf_inter_digit_gap_ms?: number;
     [key: string]: unknown;
 };
 

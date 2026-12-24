@@ -140,6 +140,8 @@ class PipecatEngine:
         context_compaction_enabled: bool = False,
         run_transition_variable_extraction_in_background: bool = True,
         call_dispositions: Sequence[CallDispositionOption] | None = None,
+        dtmf_workflow_configurations: Optional[dict] = None,
+        dtmf_runtime_config=None,
     ):
         self._call_worker = task
         self._is_realtime = is_realtime
@@ -259,6 +261,8 @@ class PipecatEngine:
         self._context_summarization_manager: Optional[ContextSummarizationManager] = (
             None
         )
+        self._dtmf_workflow_configurations = dtmf_workflow_configurations or {}
+        self._dtmf_runtime_config = dtmf_runtime_config
 
     @property
     def active_agent(self) -> AgentRuntime:
@@ -792,6 +796,8 @@ class PipecatEngine:
                 node.tool_uuids,
                 mcp_tool_filters=getattr(node, "mcp_tool_filters", None),
             )
+        if manager and not await self._node_has_dtmf_tool(node):
+            manager.register_builtin_send_dtmf()
         if node.document_uuids:
             await self._register_knowledge_base_function(
                 node.document_uuids, agent=agent
@@ -801,10 +807,15 @@ class PipecatEngine:
             workflow=agent.workflow,
             format_prompt=self._format_prompt,
             has_recordings=self._has_recordings,
+            dtmf_guidance=self._dtmf_prompt_guidance(),
         )
         functions = await compose_functions_for_node(
             node=node, custom_tool_manager=manager
         )
+        if manager and not await self._node_has_dtmf_tool(node):
+            builtin_dtmf = manager.builtin_send_dtmf_schema()
+            if builtin_dtmf is not None:
+                functions.append(builtin_dtmf)
         agent.tools = ToolsSchema(standard_tools=functions)
         agent.system_prompt = prompt
         if apply_settings:
@@ -1636,6 +1647,26 @@ class PipecatEngine:
         if self._audio_config:
             return self._audio_config.transport_out_sample_rate
         return 8000
+
+    def _dtmf_prompt_guidance(self) -> Optional[str]:
+        from api.services.workflow.tools.dtmf import (
+            dtmf_prompt_guidance,
+            resolve_dtmf_runtime_config,
+        )
+
+        config = self._dtmf_runtime_config or resolve_dtmf_runtime_config(
+            self._dtmf_workflow_configurations
+        )
+        return dtmf_prompt_guidance(config)
+
+    async def _node_has_dtmf_tool(self, node: Node) -> bool:
+        if not node.tool_uuids:
+            return False
+        organization_id = await self._get_organization_id()
+        if not organization_id:
+            return False
+        tools = await db_client.get_tools_by_uuids(node.tool_uuids, organization_id)
+        return any(tool.category == ToolCategory.DTMF.value for tool in tools)
 
     @property
     def transport_output_queue_frame(self):

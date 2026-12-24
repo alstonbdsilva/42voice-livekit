@@ -625,6 +625,11 @@ class ARIConnection:
                 f"[ARI org={self.organization_id}] DTMF: "
                 f"channel={channel_id}, digit={digit}"
             )
+            workflow_run_id = await self._get_channel_run(channel_id)
+            if workflow_run_id and digit:
+                from api.services.telephony.dtmf import publish_dtmf_digit
+
+                asyncio.create_task(publish_dtmf_digit(workflow_run_id, digit))
 
         else:
             logger.trace(

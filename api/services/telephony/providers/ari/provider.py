@@ -5,6 +5,7 @@ Uses ARI REST API to originate calls into a Stasis application.
 The ARI WebSocket event listener runs as a separate process (ari_manager.py).
 """
 
+import asyncio
 import json
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -570,6 +571,63 @@ class ARIProvider(TelephonyProvider):
             raise
 
     # ======== ARI-SPECIFIC METHODS ========
+
+    async def send_dtmf(
+        self,
+        call_id: str,
+        tokens: list,
+        *,
+        digit_duration_ms: int = 250,
+        inter_digit_gap_ms: int = 100,
+    ) -> bool:
+        """Send RFC 4733 DTMF on the caller channel via ARI."""
+        if not call_id:
+            return False
+
+        pending: list[str] = []
+
+        async def flush_digits() -> bool:
+            nonlocal pending
+            if not pending:
+                return True
+            digits = "".join(pending)
+            pending = []
+            endpoint = f"{self.base_url}/channels/{call_id}/dtmf"
+            params = {
+                "dtmf": digits,
+                "duration": int(digit_duration_ms),
+                "between": int(inter_digit_gap_ms),
+            }
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        endpoint, params=params, auth=self._get_auth()
+                    ) as response:
+                        if response.status in (200, 204):
+                            logger.info(
+                                f"[ARI] Sent DTMF '{digits}' on channel {call_id}"
+                            )
+                            return True
+                        error = await response.text()
+                        logger.error(
+                            f"[ARI] Failed to send DTMF on {call_id}: {error}"
+                        )
+                        return False
+            except Exception as e:
+                logger.error(f"[ARI] Exception sending DTMF on {call_id}: {e}")
+                return False
+
+        for token in tokens:
+            kind = getattr(token, "kind", None)
+            value = getattr(token, "value", None)
+            if kind == "pause":
+                if not await flush_digits():
+                    return False
+                await asyncio.sleep(float(getattr(token, "pause_secs", 0.5)))
+                continue
+            if kind == "digit" and isinstance(value, str):
+                pending.append(value)
+        return await flush_digits()
 
     async def hangup_channel(self, channel_id: str, reason: str = "normal") -> bool:
         """Hang up an ARI channel."""

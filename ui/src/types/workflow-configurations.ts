@@ -179,6 +179,13 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     agent_voice?: AgentVoiceSelection | null;  // ElevenLabs voice picked for this agent
     language?: AgentLanguage | null;  // Unset => platform default (English)
     supported_languages?: string[] | null;  // With language "multi": languages the agent may reply in
+    dtmf_send_enabled?: boolean;
+    dtmf_receive_enabled?: boolean;
+    dtmf_inter_digit_timeout_secs?: number;
+    dtmf_termination_digit?: string;
+    dtmf_prefix?: string;
+    dtmf_digit_duration_ms?: number;
+    dtmf_inter_digit_gap_ms?: number;
     model_overrides?: ModelOverrides;  // Per-workflow model configuration overrides
     model_configuration_v2_override?: OrganizationAiModelConfigurationV2;  // Full v2 model configuration override
     [key: string]: unknown;  // Allow additional properties for future configurations

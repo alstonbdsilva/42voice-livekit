@@ -241,6 +241,47 @@ class WorkflowConfigurationDefaults(BaseModel):
             "first one is used when the caller speaks something else."
         ),
     )
+    dtmf_send_enabled: bool = Field(
+        default=False,
+        description=(
+            "Expose the built-in send_dtmf tool so this agent can press keypad "
+            "digits during a telephony call."
+        ),
+    )
+    dtmf_receive_enabled: bool = Field(
+        default=False,
+        description=(
+            "Capture caller keypad digits and deliver them to the agent as "
+            "prefixed text such as 'DTMF: 1234#'."
+        ),
+    )
+    dtmf_inter_digit_timeout_secs: float = Field(
+        default=2.0,
+        ge=0.3,
+        le=10.0,
+        description="Idle timeout in seconds before a received DTMF sequence is flushed.",
+    )
+    dtmf_termination_digit: str = Field(
+        default="#",
+        description="Key that immediately completes a received DTMF sequence. Empty disables it.",
+    )
+    dtmf_prefix: str = Field(
+        default="DTMF: ",
+        max_length=32,
+        description="Prefix added to aggregated keypad input delivered to the agent.",
+    )
+    dtmf_digit_duration_ms: int = Field(
+        default=250,
+        ge=70,
+        le=1000,
+        description="Duration of each outbound DTMF tone in milliseconds.",
+    )
+    dtmf_inter_digit_gap_ms: int = Field(
+        default=100,
+        ge=50,
+        le=2000,
+        description="Silence between outbound DTMF tones in milliseconds.",
+    )
 
     @field_validator("call_report_emails", mode="before")
     @classmethod
@@ -262,6 +303,21 @@ class WorkflowConfigurationDefaults(BaseModel):
             if address not in cleaned:
                 cleaned.append(address)
         return cleaned
+
+    @field_validator("dtmf_termination_digit")
+    @classmethod
+    def validate_dtmf_termination_digit(cls, value: str) -> str:
+        stripped = value.strip() if isinstance(value, str) else value
+        if stripped in {"", "#", "*"}:
+            return stripped
+        raise ValueError("dtmf_termination_digit must be '#', '*', or empty")
+
+    @field_validator("dtmf_prefix")
+    @classmethod
+    def validate_dtmf_prefix(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("dtmf_prefix must be a non-empty string")
+        return value
 
     @field_validator("turn_start_strategy", mode="before")
     @classmethod
