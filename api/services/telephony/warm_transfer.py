@@ -8,10 +8,13 @@ instead of connecting the caller.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import io
 import re
-import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -35,11 +38,18 @@ DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 15
 MIN_CONFIRMATION_TIMEOUT_SECONDS = 5
 MAX_CONFIRMATION_TIMEOUT_SECONDS = 60
 WARM_TRANSFER_WAIT_BUFFER_SECONDS = 10
+MAX_CALLER_SUMMARY_CHARS = 300
+MAX_WHISPER_MESSAGE_CHARS = 600
+WHISPER_TTS_TIMEOUT_SECONDS = 10
+WHISPER_AUDIO_TTL_SECONDS = 120
+TRANSFER_TOKEN_TTL_SECONDS = 300
 
 DEFAULT_WHISPER_MESSAGE = (
     "Incoming transfer{{caller_summary}}. "
     "Press 1 to accept the call, or press 2 to decline."
 )
+
+WARM_RESOLVER_STRIP_KEYS = ("caller_summary", "reason", "whisper_message")
 
 WARM_KWARG_KEYS = (
     "transfer_mode",
@@ -155,8 +165,16 @@ def _context_render_vars(
     return render_context
 
 
+def sanitize_plain_text(raw: Any, max_chars: int) -> str:
+    text = str(raw or "")
+    text = text.replace("{{", "").replace("}}", "")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    text = " ".join(text.split())
+    return text[:max_chars].strip()
+
+
 def format_caller_summary(raw: Any) -> str:
-    text = str(raw or "").strip()
+    text = sanitize_plain_text(raw, MAX_CALLER_SUMMARY_CHARS)
     if not text:
         return ""
     if text[0] in {",", ".", ":", ";", "-", " "}:
@@ -174,18 +192,28 @@ def render_whisper_message(
     call_context_vars: Optional[Dict[str, Any]] = None,
     gathered_context_vars: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Render the destination-only briefing, including confirmation instructions."""
+    """Render the admin-configured briefing and insert a plain-text summary.
+
+    Model-supplied ``live_whisper_message`` is ignored so a caller cannot
+    replace the configured template or inject ``{{...}}`` placeholders.
+    """
+    del live_whisper_message
     summary = format_caller_summary(caller_summary)
+    sentinel = "___CALLER_SUMMARY___"
     extra = {
-        "caller_summary": summary,
+        "caller_summary": sentinel,
         "accept_digit": accept_digit,
         "decline_digit": decline_digit,
     }
-    source = (live_whisper_message or template or DEFAULT_WHISPER_MESSAGE).strip()
+    source = (template or DEFAULT_WHISPER_MESSAGE).strip() or DEFAULT_WHISPER_MESSAGE
     rendered = render_template(
         source, _context_render_vars(call_context_vars, gathered_context_vars, extra)
     )
     message = str(rendered or "").strip() or DEFAULT_WHISPER_MESSAGE
+    if sentinel in message:
+        message = message.replace(sentinel, summary)
+    elif summary:
+        message = f"{message.rstrip()} {summary.strip()}".strip()
     confirmation_hint = (
         f"Press {accept_digit} to accept the call, or press {decline_digit} to decline."
     )
@@ -193,7 +221,84 @@ def render_whisper_message(
         f"press {accept_digit}" not in message.lower()
     ):
         message = f"{message.rstrip('.')} . {confirmation_hint}".replace(" .", ".")
-    return message
+    return sanitize_plain_text(message, MAX_WHISPER_MESSAGE_CHARS) or DEFAULT_WHISPER_MESSAGE
+
+
+def strip_warm_resolver_arguments(arguments: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    cleaned = dict(arguments or {})
+    for key in WARM_RESOLVER_STRIP_KEYS:
+        cleaned.pop(key, None)
+    return cleaned
+
+
+def destination_leg_matches(
+    context: Optional[TransferContext], callback_id: Optional[str]
+) -> bool:
+    """Return True when the callback belongs to the stored destination leg."""
+    if not context:
+        return False
+    callback = str(callback_id or "").strip()
+    stored = str(context.call_sid or "").strip()
+    if not stored:
+        return bool(callback)
+    if not callback:
+        return False
+    return hmac.compare_digest(stored, callback)
+
+
+def _transfer_token_secret() -> Optional[bytes]:
+    from api.constants import TELEPHONY_WS_TOKEN_SECRET, VOICE42_DEVOPS_SECRET
+
+    secret = TELEPHONY_WS_TOKEN_SECRET or VOICE42_DEVOPS_SECRET
+    if not secret:
+        return None
+    return str(secret).encode("utf-8")
+
+
+def mint_transfer_token(
+    transfer_id: str,
+    purpose: str,
+    ttl_seconds: int = TRANSFER_TOKEN_TTL_SECONDS,
+) -> str:
+    secret = _transfer_token_secret()
+    if not secret:
+        return ""
+    expiry = int(time.time()) + max(int(ttl_seconds), 1)
+    payload = f"{purpose}:{transfer_id}:{expiry}".encode("utf-8")
+    digest = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    return f"{expiry}.{digest}"
+
+
+def verify_transfer_token(
+    transfer_id: str,
+    purpose: str,
+    token: Optional[str],
+) -> bool:
+    secret = _transfer_token_secret()
+    if not secret or not token or "." not in token:
+        return False
+    expiry_text, digest = token.split(".", 1)
+    try:
+        expiry = int(expiry_text)
+    except ValueError:
+        return False
+    if expiry < int(time.time()):
+        return False
+    payload = f"{purpose}:{transfer_id}:{expiry}".encode("utf-8")
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, digest)
+
+
+def append_transfer_token(url: str, transfer_id: str, purpose: str) -> str:
+    token = mint_transfer_token(transfer_id, purpose)
+    if not token:
+        return url
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}token={token}"
+
+
+def mask_digit(digit: Any) -> str:
+    return "*" if str(digit or "").strip() else ""
 
 
 def failure_message(reason: Optional[str]) -> str:
@@ -338,6 +443,7 @@ async def publish_warm_accept(manager, context: TransferContext, call_sid: str) 
         context.call_sid = call_sid
     await manager.store_transfer_context(context)
     await manager.publish_transfer_event(accepted_event(context, call_sid))
+    await delete_whisper_audio(manager, context.transfer_id)
     return True
 
 
@@ -367,39 +473,11 @@ async def publish_warm_failure(
             message=message,
         )
     )
+    await delete_whisper_audio(manager, transfer_id)
     return True
 
 
-def synthesize_whisper_wav(text: str) -> bytes:
-    """Generate an 8kHz mono WAV for ARI playback.
-
-    Uses espeak-ng when available. Falls back to a short silent WAV so the
-    confirmation window can still run if speech synthesis is unavailable.
-    """
-    cleaned = " ".join((text or "").split()) or DEFAULT_WHISPER_MESSAGE
-    try:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            wav_path = Path(tmpdir) / "whisper.wav"
-            subprocess.run(
-                [
-                    "espeak-ng",
-                    "-w",
-                    str(wav_path),
-                    "-s",
-                    "140",
-                    "-v",
-                    "en",
-                    cleaned,
-                ],
-                check=True,
-                capture_output=True,
-            )
-            audio = wav_path.read_bytes()
-            if audio:
-                return audio
-    except Exception as exc:
-        logger.warning(f"Warm-transfer TTS synthesis failed: {exc}")
-
+def _silent_whisper_wav() -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav_file:
         wav_file.setnchannels(1)
@@ -407,3 +485,50 @@ def synthesize_whisper_wav(text: str) -> bytes:
         wav_file.setframerate(8000)
         wav_file.writeframes(b"\x00\x00" * 8000)
     return buffer.getvalue()
+
+
+async def synthesize_whisper_wav(text: str) -> bytes:
+    """Generate an 8kHz mono WAV for ARI playback without blocking the event loop."""
+    cleaned = sanitize_plain_text(text, MAX_WHISPER_MESSAGE_CHARS) or DEFAULT_WHISPER_MESSAGE
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "whisper.wav"
+            process = await asyncio.create_subprocess_exec(
+                "espeak-ng",
+                "-w",
+                str(wav_path),
+                "-s",
+                "140",
+                "-v",
+                "en",
+                "--",
+                cleaned,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                await asyncio.wait_for(
+                    process.communicate(), timeout=WHISPER_TTS_TIMEOUT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.communicate()
+                raise
+            if process.returncode == 0:
+                audio = wav_path.read_bytes()
+                if audio:
+                    return audio
+    except Exception as exc:
+        logger.warning(f"Warm-transfer TTS synthesis failed: {exc}")
+
+    return _silent_whisper_wav()
+
+
+async def delete_whisper_audio(manager, transfer_id: str) -> None:
+    try:
+        redis = await manager._get_redis()
+        from api.services.telephony.transfer_event_protocol import TransferRedisChannels
+
+        await redis.delete(TransferRedisChannels.warm_whisper_audio_key(transfer_id))
+    except Exception as exc:
+        logger.warning(f"Failed to delete warm whisper audio for {transfer_id}: {exc}")

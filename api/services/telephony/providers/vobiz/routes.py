@@ -27,6 +27,7 @@ from api.services.telephony.transfer_event_protocol import (
 )
 from api.services.telephony.warm_transfer import (
     classify_confirmation_digit,
+    destination_leg_matches,
     is_warm_context,
     plivo_style_conference_xml,
     plivo_style_gather_xml,
@@ -466,7 +467,7 @@ async def handle_vobiz_warm_transfer_confirm(transfer_id: str, request: Request)
     callback_data, raw_body = await parse_webhook_request(request)
     manager = await get_call_transfer_manager()
     transfer_context = await manager.get_transfer_context(transfer_id)
-    if not transfer_context:
+    if not transfer_context or not is_warm_context(transfer_context):
         return _vobiz_hangup_xml()
 
     provider, _workflow_run = await _vobiz_transfer_provider(transfer_context)
@@ -488,16 +489,29 @@ async def handle_vobiz_warm_transfer_confirm(transfer_id: str, request: Request)
     )
 
     digits = callback_data.get("Digits") or callback_data.get("digits")
-    destination_call_uuid = (
-        callback_data.get("CallUUID")
-        or callback_data.get("call_uuid")
-        or transfer_context.call_sid
+    destination_call_uuid = callback_data.get("CallUUID") or callback_data.get(
+        "call_uuid"
     )
+    if not destination_leg_matches(transfer_context, destination_call_uuid):
+        logger.warning(f"Vobiz warm confirm CallUUID mismatch for {transfer_id}")
+        return _vobiz_hangup_xml()
     outcome = classify_confirmation_digit(
         digits,
         accept_digit=transfer_context.accept_digit,
         decline_digit=transfer_context.decline_digit,
     )
+    if outcome == "invalid" and await manager.claim_transfer_step(
+        transfer_id, "warm_invalid_retry"
+    ):
+        return _vobiz_xml(
+            plivo_style_gather_xml(
+                whisper_message=transfer_context.whisper_message
+                or "Incoming transfer. Press 1 to accept the call, or press 2 to decline.",
+                action_url=webhook_url,
+                confirmation_timeout=transfer_context.confirmation_timeout,
+                speak_voice="WOMAN",
+            )
+        )
     if outcome == "accepted":
         await publish_warm_accept(
             manager, transfer_context, destination_call_uuid or ""
@@ -566,8 +580,16 @@ async def handle_vobiz_transfer_result(transfer_id: str, request: Request):
         if is_warm_context(transfer_context) and (
             transfer_context.confirmation_status != "accepted"
         ):
-            reason = "declined"
-            message = "The transfer destination hung up before accepting."
+            reason = (
+                "declined"
+                if transfer_context.confirmation_status == "declined"
+                else "unconfirmed_timeout"
+            )
+            message = (
+                "The transfer destination hung up before accepting."
+                if reason == "declined"
+                else "The destination did not confirm the transfer."
+            )
         else:
             await manager.remove_transfer_context(transfer_id)
             return {"status": "success"}

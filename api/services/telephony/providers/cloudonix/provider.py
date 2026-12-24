@@ -1413,9 +1413,13 @@ class CloudonixProvider(TelephonyProvider):
         callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
 
         if is_warm_transfer_mode(warm_kwargs.get("transfer_mode")):
-            confirm_url = (
+            from api.services.telephony.warm_transfer import append_transfer_token
+
+            confirm_url = append_transfer_token(
                 f"{backend_endpoint}/api/v1/telephony/cloudonix/warm-transfer/"
-                f"{transfer_id}/confirm"
+                f"{transfer_id}/confirm",
+                transfer_id,
+                "cloudonix-confirm",
             )
             whisper = xml_escape(
                 str(

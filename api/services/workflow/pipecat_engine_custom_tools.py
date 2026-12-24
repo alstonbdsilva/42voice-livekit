@@ -32,6 +32,7 @@ from api.services.telephony.warm_transfer import (
     is_warm_transfer_mode,
     normalize_digit,
     render_whisper_message,
+    strip_warm_resolver_arguments,
     warm_wait_timeout_seconds,
 )
 from api.services.workflow.tools.calculator import get_calculator_tools, safe_calculator
@@ -734,7 +735,9 @@ class CustomToolManager:
                     resolved_transfer = await resolve_transfer_config(
                         tool=tool,
                         config=config,
-                        arguments=function_call_params.arguments or {},
+                        arguments=strip_warm_resolver_arguments(
+                            function_call_params.arguments or {}
+                        ),
                         call_context_vars=self._engine._call_context_vars,
                         gathered_context_vars=self._engine._gathered_context,
                         organization_id=organization_id,
@@ -896,11 +899,6 @@ class CustomToolManager:
                         template=config.get("whisper_message")
                         or DEFAULT_WHISPER_MESSAGE,
                         caller_summary=str(caller_summary) if caller_summary else None,
-                        live_whisper_message=(
-                            str(arguments.get("whisper_message"))
-                            if arguments.get("whisper_message")
-                            else None
-                        ),
                         accept_digit=accept_digit,
                         decline_digit=decline_digit,
                         call_context_vars=self._engine._call_context_vars,

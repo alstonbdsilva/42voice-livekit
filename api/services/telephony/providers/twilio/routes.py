@@ -20,6 +20,7 @@ from api.services.telephony.status_processor import (
 )
 from api.services.telephony.warm_transfer import (
     classify_confirmation_digit,
+    destination_leg_matches,
     is_warm_context,
     publish_warm_accept,
     publish_warm_failure,
@@ -76,6 +77,11 @@ async def handle_twilio_warm_transfer_answer(transfer_id: str, request: Request)
 
     form_data = dict(await request.form())
     call_sid = form_data.get("CallSid", "")
+    if transfer_context.call_sid and not destination_leg_matches(
+        transfer_context, call_sid
+    ):
+        logger.warning(f"Twilio warm answer CallSid mismatch for {transfer_id}")
+        return _twiml_response(twilio_hangup_twiml())
     if call_sid and transfer_context.call_sid != call_sid:
         transfer_context.call_sid = call_sid
         await manager.store_transfer_context(transfer_context)
@@ -107,7 +113,7 @@ async def handle_twilio_warm_transfer_confirm(transfer_id: str, request: Request
     """Handle destination DTMF confirmation for a Twilio warm transfer."""
     manager = await get_call_transfer_manager()
     transfer_context = await manager.get_transfer_context(transfer_id)
-    if not transfer_context:
+    if not transfer_context or not is_warm_context(transfer_context):
         return _twiml_response(twilio_hangup_twiml())
 
     if not await _verify_twilio_transfer_request(request, transfer_context):
@@ -116,6 +122,9 @@ async def handle_twilio_warm_transfer_confirm(transfer_id: str, request: Request
 
     form_data = dict(await request.form())
     call_sid = form_data.get("CallSid", "") or transfer_context.call_sid
+    if not destination_leg_matches(transfer_context, call_sid):
+        logger.warning(f"Twilio warm confirm CallSid mismatch for {transfer_id}")
+        return _twiml_response(twilio_hangup_twiml())
     outcome = classify_confirmation_digit(
         form_data.get("Digits"),
         accept_digit=transfer_context.accept_digit,
@@ -126,6 +135,26 @@ async def handle_twilio_warm_transfer_confirm(transfer_id: str, request: Request
         await publish_warm_accept(manager, transfer_context, call_sid or "")
         return _twiml_response(
             twilio_conference_twiml(transfer_context.conference_name)
+        )
+
+    if outcome == "invalid" and await manager.claim_transfer_step(
+        transfer_id, "warm_invalid_retry"
+    ):
+        backend_endpoint, _ = await get_backend_endpoints()
+        return _twiml_response(
+            twilio_gather_twiml(
+                whisper_message=transfer_context.whisper_message
+                or "Incoming transfer. Press 1 to accept the call, or press 2 to decline.",
+                action_url=(
+                    f"{backend_endpoint}/api/v1/telephony/twilio/warm-transfer/"
+                    f"{transfer_id}/confirm"
+                ),
+                timeout_url=(
+                    f"{backend_endpoint}/api/v1/telephony/twilio/warm-transfer/"
+                    f"{transfer_id}/timeout"
+                ),
+                confirmation_timeout=transfer_context.confirmation_timeout,
+            )
         )
 
     reason = "declined" if outcome == "declined" else "unconfirmed_timeout"
@@ -144,7 +173,7 @@ async def handle_twilio_warm_transfer_timeout(transfer_id: str, request: Request
     """Treat missing DTMF confirmation as voicemail/unavailable and hang up."""
     manager = await get_call_transfer_manager()
     transfer_context = await manager.get_transfer_context(transfer_id)
-    if not transfer_context:
+    if not transfer_context or not is_warm_context(transfer_context):
         return _twiml_response(twilio_hangup_twiml())
 
     if not await _verify_twilio_transfer_request(request, transfer_context):
@@ -153,6 +182,9 @@ async def handle_twilio_warm_transfer_timeout(transfer_id: str, request: Request
 
     form_data = dict(await request.form())
     call_sid = form_data.get("CallSid", "") or transfer_context.call_sid
+    if not destination_leg_matches(transfer_context, call_sid):
+        logger.warning(f"Twilio warm timeout CallSid mismatch for {transfer_id}")
+        return _twiml_response(twilio_hangup_twiml())
     await publish_warm_failure(
         manager,
         transfer_context,

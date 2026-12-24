@@ -462,6 +462,8 @@ async def test_ari_warm_answer_waits_for_dtmf_instead_of_bridging():
     manager.publish_transfer_event.assert_not_called()
     assert "dest-chan" in connection._warm_confirmations
     connection._play_channel_media.assert_awaited()
+    played_media = connection._play_channel_media.await_args.args[1]
+    assert "token=" in played_media
 
     await connection._handle_warm_transfer_digit("dest-chan", "1")
     event = manager.publish_transfer_event.await_args.args[0]
@@ -498,3 +500,188 @@ async def test_ari_warm_decline_hangs_up_destination():
     event = manager.publish_transfer_event.await_args.args[0]
     assert event.reason == "declined"
     connection._delete_channel.assert_awaited_once_with("dest-chan")
+
+
+@pytest.mark.asyncio
+async def test_twilio_transfer_result_rejects_missing_signature():
+    from fastapi import HTTPException
+
+    from api.routes.telephony import complete_transfer_function_call
+
+    context = _warm_context()
+    manager = SimpleNamespace(get_transfer_context=AsyncMock(return_value=context))
+    provider = _twilio_provider()
+    request = _request(
+        "/api/v1/telephony/transfer-result/transfer-1",
+        {"CallSid": "CADEST", "CallStatus": "completed"},
+    )
+
+    with (
+        patch(
+            "api.routes.telephony.get_call_transfer_manager",
+            new=AsyncMock(return_value=manager),
+        ),
+        patch("api.routes.telephony.db_client.get_workflow_run_by_id", new=AsyncMock(return_value=SimpleNamespace(workflow_id=7))),
+        patch("api.routes.telephony.db_client.get_workflow_by_id", new=AsyncMock(return_value=SimpleNamespace(organization_id=11))),
+        patch(
+            "api.services.telephony.factory.get_telephony_provider_for_run",
+            new=AsyncMock(return_value=provider),
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await complete_transfer_function_call("transfer-1", request)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_telnyx_transfer_result_rejects_missing_signature():
+    from fastapi import HTTPException
+
+    from api.services.telephony.providers.telnyx.routes import (
+        handle_telnyx_transfer_result,
+    )
+
+    context = _warm_context()
+    manager = SimpleNamespace(get_transfer_context=AsyncMock(return_value=context))
+    provider = SimpleNamespace(verify_inbound_signature=AsyncMock(return_value=False))
+    body = b'{"data":{"event_type":"call.gather.ended","payload":{"call_control_id":"CADEST","digits":"1"}}}'
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "https",
+            "server": ("example.test", 443),
+            "path": "/api/v1/telephony/telnyx/transfer-result/transfer-1",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive,
+    )
+
+    with (
+        patch(
+            "api.services.telephony.providers.telnyx.routes.get_call_transfer_manager",
+            new=AsyncMock(return_value=manager),
+        ),
+        patch(
+            "api.services.telephony.providers.telnyx.routes._resolve_telnyx_provider",
+            new=AsyncMock(return_value=provider),
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await handle_telnyx_transfer_result("transfer-1", request)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_cloudonix_warm_confirm_rejects_unsigned_request():
+    from fastapi import HTTPException
+
+    from api.services.telephony.providers.cloudonix.routes import (
+        handle_cloudonix_warm_transfer_confirm,
+    )
+
+    context = _warm_context()
+    manager = SimpleNamespace(get_transfer_context=AsyncMock(return_value=context))
+    body = urlencode({"CallSid": "CADEST", "Digits": "1"}).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "https",
+            "server": ("example.test", 443),
+            "path": "/api/v1/telephony/cloudonix/warm-transfer/transfer-1/confirm",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+        },
+        receive,
+    )
+
+    with (
+        patch(
+            "api.services.telephony.providers.cloudonix.routes.get_call_transfer_manager",
+            new=AsyncMock(return_value=manager),
+        ),
+        patch("api.services.telephony.providers.cloudonix.routes.db_client") as db_client,
+    ):
+        db_client.get_workflow_run_by_id = AsyncMock(return_value=None)
+        with pytest.raises(HTTPException) as exc:
+            await handle_cloudonix_warm_transfer_confirm("transfer-1", request)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_ari_whisper_endpoint_requires_valid_token():
+    from fastapi import HTTPException
+
+    from api.routes.telephony import serve_ari_warm_whisper
+    from api.services.telephony.warm_transfer import mint_transfer_token
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    unsigned = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "server": ("example.test", 443),
+            "path": "/api/v1/telephony/ari/warm-whisper/transfer-1.wav",
+            "query_string": b"",
+            "headers": [],
+        },
+        receive,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await serve_ari_warm_whisper("transfer-1", unsigned)
+    assert exc.value.status_code == 401
+
+    bad = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "server": ("example.test", 443),
+            "path": "/api/v1/telephony/ari/warm-whisper/transfer-1.wav",
+            "query_string": b"token=1.deadbeef",
+            "headers": [],
+        },
+        receive,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await serve_ari_warm_whisper("transfer-1", bad)
+    assert exc.value.status_code == 401
+
+    token = mint_transfer_token("transfer-1", "whisper")
+    signed = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "server": ("example.test", 443),
+            "path": "/api/v1/telephony/ari/warm-whisper/transfer-1.wav",
+            "query_string": f"token={token}".encode(),
+            "headers": [],
+        },
+        receive,
+    )
+    manager = SimpleNamespace(
+        _get_redis=AsyncMock(
+            return_value=SimpleNamespace(get=AsyncMock(return_value=None))
+        )
+    )
+    with patch(
+        "api.routes.telephony.get_call_transfer_manager",
+        new=AsyncMock(return_value=manager),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await serve_ari_warm_whisper("transfer-1", signed)
+    assert exc.value.status_code == 404

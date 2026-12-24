@@ -25,6 +25,7 @@ from api.services.telephony.transfer_event_protocol import (
 )
 from api.services.telephony.warm_transfer import (
     classify_confirmation_digit,
+    destination_leg_matches,
     is_warm_context,
     plivo_style_conference_xml,
     plivo_style_gather_xml,
@@ -279,7 +280,7 @@ async def handle_plivo_warm_transfer_confirm(transfer_id: str, request: Request)
     data = dict(form_data)
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
-    if not transfer_context:
+    if not transfer_context or not is_warm_context(transfer_context):
         return _hangup_xml_response()
 
     workflow_run = await db_client.get_workflow_run_by_id(
@@ -301,7 +302,10 @@ async def handle_plivo_warm_transfer_confirm(transfer_id: str, request: Request)
         return _hangup_xml_response()
 
     digits = data.get("Digits") or data.get("digits")
-    destination_call_uuid = data.get("CallUUID", "") or transfer_context.call_sid
+    destination_call_uuid = data.get("CallUUID", "")
+    if not destination_leg_matches(transfer_context, destination_call_uuid):
+        logger.warning(f"Plivo warm confirm CallUUID mismatch for {transfer_id}")
+        return _hangup_xml_response()
     outcome = classify_confirmation_digit(
         digits,
         accept_digit=transfer_context.accept_digit,
@@ -313,6 +317,22 @@ async def handle_plivo_warm_transfer_confirm(transfer_id: str, request: Request)
         )
         return _xml_response(
             plivo_style_conference_xml(transfer_context.conference_name)
+        )
+
+    if outcome == "invalid" and await call_transfer_manager.claim_transfer_step(
+        transfer_id, "warm_invalid_retry"
+    ):
+        backend_endpoint, _ = await get_backend_endpoints()
+        return _xml_response(
+            plivo_style_gather_xml(
+                whisper_message=transfer_context.whisper_message
+                or "Incoming transfer. Press 1 to accept the call, or press 2 to decline.",
+                action_url=(
+                    f"{backend_endpoint}/api/v1/telephony/plivo/warm-transfer/"
+                    f"{transfer_id}/confirm"
+                ),
+                confirmation_timeout=transfer_context.confirmation_timeout,
+            )
         )
 
     reason = "declined" if outcome == "declined" else "unconfirmed_timeout"
@@ -380,13 +400,22 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
         if transfer_context.confirmation_status == "accepted":
             await call_transfer_manager.remove_transfer_context(transfer_id)
             return {"status": "success"}
+        hangup_reason = (
+            "declined"
+            if transfer_context.confirmation_status == "declined"
+            else "unconfirmed_timeout"
+        )
         await publish_warm_failure(
             call_transfer_manager,
             transfer_context,
             transfer_id=transfer_id,
             call_sid=destination_call_uuid,
-            reason="declined",
-            message="The transfer destination hung up before accepting.",
+            reason=hangup_reason,
+            message=(
+                "The transfer destination hung up before accepting."
+                if hangup_reason == "declined"
+                else "The destination did not confirm the transfer."
+            ),
         )
         await call_transfer_manager.remove_transfer_context(transfer_id)
         return {"status": "success"}

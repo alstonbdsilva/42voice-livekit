@@ -143,16 +143,6 @@ def tool_to_function_schema(tool: Any) -> dict[str, Any]:
                 ),
             },
         )
-        properties.setdefault(
-            "whisper_message",
-            {
-                "type": "string",
-                "description": (
-                    "Optional live briefing spoken only to the transfer destination. "
-                    "Overrides the configured whisper message for this call."
-                ),
-            },
-        )
 
     # If this is an end_call tool with endCallReason enabled, add a required 'reason' parameter
     if definition.get("type") == "end_call" and config.get("endCallReason", False):
