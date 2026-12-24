@@ -56,6 +56,7 @@ import {
     DEFAULT_CALENDAR_CONFIG,
     DEFAULT_END_CALL_REASON_DESCRIPTION,
     DEFAULT_TRANSFER_AGENT_MESSAGE,
+    DEFAULT_WARM_WHISPER_MESSAGE,
     type EndCallMessageType,
     getCategoryConfig,
     getToolTypeLabel,
@@ -64,6 +65,7 @@ import {
     ruleRowsToContextMappingRules,
     type ToolCategory,
     type TransferDestinationSource,
+    type TransferMode,
 } from "../config";
 import {
     buildHttpToolTestSnapshot,
@@ -155,6 +157,11 @@ export default function ToolDetailPage() {
     const [transferDestination, setTransferDestination] = useState("");
     const [transferMessageType, setTransferMessageType] = useState<EndCallMessageType>("none");
     const [transferTimeout, setTransferTimeout] = useState(30);
+    const [transferMode, setTransferMode] = useState<TransferMode>("cold");
+    const [transferWhisperMessage, setTransferWhisperMessage] = useState(DEFAULT_WARM_WHISPER_MESSAGE);
+    const [transferAcceptDigit, setTransferAcceptDigit] = useState("1");
+    const [transferDeclineDigit, setTransferDeclineDigit] = useState("2");
+    const [transferConfirmationTimeout, setTransferConfirmationTimeout] = useState(15);
     const [transferCallDisposition, setTransferCallDisposition] = useState("");
     const [transferAudioRecordingId, setTransferAudioRecordingId] = useState("");
     const [transferResolverUrl, setTransferResolverUrl] = useState("");
@@ -272,6 +279,11 @@ export default function ToolDetailPage() {
                 setCustomMessage(config.customMessage || "");
                 setTransferAudioRecordingId(config.audioRecordingId || "");
                 setTransferTimeout(config.timeout ?? 30);
+                setTransferMode(config.transfer_mode === "warm" ? "warm" : "cold");
+                setTransferWhisperMessage(config.whisper_message || DEFAULT_WARM_WHISPER_MESSAGE);
+                setTransferAcceptDigit(config.accept_digit || "1");
+                setTransferDeclineDigit(config.decline_digit || "2");
+                setTransferConfirmationTimeout(config.confirmation_timeout ?? 15);
                 setTransferCallDisposition(config.call_disposition || "");
                 setTransferResolverUrl(resolver?.url || "");
                 setTransferResolverCredentialUuid(resolver?.credential_uuid || "");
@@ -307,6 +319,11 @@ export default function ToolDetailPage() {
                 setCustomMessage("");
                 setTransferAudioRecordingId("");
                 setTransferTimeout(30);
+                setTransferMode("cold");
+                setTransferWhisperMessage(DEFAULT_WARM_WHISPER_MESSAGE);
+                setTransferAcceptDigit("1");
+                setTransferDeclineDigit("2");
+                setTransferConfirmationTimeout(15);
                 setTransferCallDisposition("");
                 setTransferResolverUrl("");
                 setTransferResolverCredentialUuid("");
@@ -677,6 +694,11 @@ export default function ToolDetailPage() {
                     customMessage: transferMessageType === "custom" ? customMessage : undefined,
                     audioRecordingId: transferMessageType === "audio" ? transferAudioRecordingId || undefined : undefined,
                     timeout: transferTimeout,
+                    transfer_mode: transferMode,
+                    whisper_message: transferMode === "warm" ? transferWhisperMessage.trim() || undefined : undefined,
+                    accept_digit: transferAcceptDigit || "1",
+                    decline_digit: transferDeclineDigit || "2",
+                    confirmation_timeout: transferConfirmationTimeout,
                     call_disposition: transferCallDisposition.trim() || undefined,
                     resolver: transferDestinationSource === "dynamic"
                         ? {
@@ -1055,6 +1077,16 @@ const data = await response.json();`;
                             recordings={recordings}
                             timeout={transferTimeout}
                             onTimeoutChange={setTransferTimeout}
+                            transferMode={transferMode}
+                            onTransferModeChange={setTransferMode}
+                            whisperMessage={transferWhisperMessage}
+                            onWhisperMessageChange={setTransferWhisperMessage}
+                            acceptDigit={transferAcceptDigit}
+                            onAcceptDigitChange={setTransferAcceptDigit}
+                            declineDigit={transferDeclineDigit}
+                            onDeclineDigitChange={setTransferDeclineDigit}
+                            confirmationTimeout={transferConfirmationTimeout}
+                            onConfirmationTimeoutChange={setTransferConfirmationTimeout}
                             callDisposition={transferCallDisposition}
                             onCallDispositionChange={setTransferCallDisposition}
                             resolverUrl={transferResolverUrl}

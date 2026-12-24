@@ -46,6 +46,16 @@ function ContextMappingHarness({ rules: initialRules }: { rules?: ContextDestina
             onAudioRecordingIdChange={noop}
             timeout={30}
             onTimeoutChange={noop}
+            transferMode="cold"
+            onTransferModeChange={noop}
+            whisperMessage=""
+            onWhisperMessageChange={noop}
+            acceptDigit="1"
+            onAcceptDigitChange={noop}
+            declineDigit="2"
+            onDeclineDigitChange={noop}
+            confirmationTimeout={15}
+            onConfirmationTimeoutChange={noop}
             callDisposition=""
             onCallDispositionChange={noop}
             resolverUrl=""
@@ -139,5 +149,119 @@ describe("TransferCallToolConfig context mappings", () => {
 
         expect(inputValue("Context field 1")).toBe("state");
         expect(inputValue("Context field 2")).toBe("qualified");
+    });
+});
+
+describe("TransferCallToolConfig warm transfer", () => {
+    it("hides whisper fields in cold mode and shows them in warm mode", () => {
+        const { rerender } = render(
+            <TransferCallToolConfig
+                name="Transfer call"
+                onNameChange={noop}
+                description=""
+                onDescriptionChange={noop}
+                destinationSource="static"
+                onDestinationSourceChange={noop}
+                destination="+15551230000"
+                onDestinationChange={noop}
+                messageType="none"
+                onMessageTypeChange={noop}
+                customMessage=""
+                onCustomMessageChange={noop}
+                audioRecordingId=""
+                onAudioRecordingIdChange={noop}
+                timeout={30}
+                onTimeoutChange={noop}
+                transferMode="cold"
+                onTransferModeChange={noop}
+                whisperMessage=""
+                onWhisperMessageChange={noop}
+                acceptDigit="1"
+                onAcceptDigitChange={noop}
+                declineDigit="2"
+                onDeclineDigitChange={noop}
+                confirmationTimeout={15}
+                onConfirmationTimeoutChange={noop}
+                callDisposition=""
+                onCallDispositionChange={noop}
+                resolverUrl=""
+                onResolverUrlChange={noop}
+                resolverCredentialUuid=""
+                onResolverCredentialUuidChange={noop}
+                resolverHeaders={[]}
+                onResolverHeadersChange={noop}
+                resolverTimeoutMs={3000}
+                onResolverTimeoutMsChange={noop}
+                resolverWaitMessage=""
+                onResolverWaitMessageChange={noop}
+                parameters={[]}
+                onParametersChange={noop}
+                presetParameters={[]}
+                onPresetParametersChange={noop}
+                contextDestinationRules={[]}
+                onContextDestinationRulesChange={noop}
+                fallbackDestination=""
+                onFallbackDestinationChange={noop}
+            />,
+        );
+
+        expect(screen.getByText("Cold Transfer")).toBeTruthy();
+        expect(screen.queryByLabelText("Whisper / Briefing Message")).toBeNull();
+
+        rerender(
+            <TransferCallToolConfig
+                name="Transfer call"
+                onNameChange={noop}
+                description=""
+                onDescriptionChange={noop}
+                destinationSource="static"
+                onDestinationSourceChange={noop}
+                destination="+15551230000"
+                onDestinationChange={noop}
+                messageType="none"
+                onMessageTypeChange={noop}
+                customMessage=""
+                onCustomMessageChange={noop}
+                audioRecordingId=""
+                onAudioRecordingIdChange={noop}
+                timeout={30}
+                onTimeoutChange={noop}
+                transferMode="warm"
+                onTransferModeChange={noop}
+                whisperMessage="Incoming transfer{{caller_summary}}."
+                onWhisperMessageChange={noop}
+                acceptDigit="1"
+                onAcceptDigitChange={noop}
+                declineDigit="2"
+                onDeclineDigitChange={noop}
+                confirmationTimeout={15}
+                onConfirmationTimeoutChange={noop}
+                callDisposition=""
+                onCallDispositionChange={noop}
+                resolverUrl=""
+                onResolverUrlChange={noop}
+                resolverCredentialUuid=""
+                onResolverCredentialUuidChange={noop}
+                resolverHeaders={[]}
+                onResolverHeadersChange={noop}
+                resolverTimeoutMs={3000}
+                onResolverTimeoutMsChange={noop}
+                resolverWaitMessage=""
+                onResolverWaitMessageChange={noop}
+                parameters={[]}
+                onParametersChange={noop}
+                presetParameters={[]}
+                onPresetParametersChange={noop}
+                contextDestinationRules={[]}
+                onContextDestinationRulesChange={noop}
+                fallbackDestination=""
+                onFallbackDestinationChange={noop}
+            />,
+        );
+
+        expect(screen.getByLabelText("Whisper / Briefing Message")).toBeTruthy();
+        expect(screen.getByLabelText("Accept Digit")).toHaveProperty("value", "1");
+        expect(screen.getByLabelText("Decline Digit")).toHaveProperty("value", "2");
+        expect(screen.getByLabelText("Confirmation Timeout")).toHaveProperty("value", "15");
     });
 });

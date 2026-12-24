@@ -5,7 +5,7 @@ across multiple API server instances.
 """
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import Enum
 from typing import Any, Dict, Optional
 
@@ -15,6 +15,11 @@ class TransferEventType(str, Enum):
 
     DESTINATION_ANSWERED = "destination_answered"
     TRANSFER_FAILED = "transfer_failed"
+
+
+def _from_payload(cls, payload: Dict[str, Any]):
+    allowed = {item.name for item in fields(cls)}
+    return cls(**{key: value for key, value in payload.items() if key in allowed})
 
 
 @dataclass
@@ -41,7 +46,11 @@ class TransferEvent:
     @classmethod
     def from_json(cls, data: str) -> "TransferEvent":
         """Create event from JSON string."""
-        return cls(**json.loads(data))
+        payload = json.loads(data)
+        event_type = payload.get("type")
+        if event_type and not isinstance(event_type, TransferEventType):
+            payload["type"] = TransferEventType(event_type)
+        return _from_payload(cls, payload)
 
     def to_result_dict(self) -> Dict[str, Any]:
         """Convert to function call result format."""
@@ -72,6 +81,12 @@ class TransferContext:
     # conference_id: set by providers that seed the conference on answer (Telnyx).
     workflow_run_id: Optional[int] = None
     conference_id: Optional[str] = None
+    transfer_mode: str = "cold"
+    whisper_message: Optional[str] = None
+    accept_digit: str = "1"
+    decline_digit: str = "2"
+    confirmation_timeout: int = 15
+    confirmation_status: Optional[str] = None
 
     def to_json(self) -> str:
         """Convert context to JSON string."""
@@ -80,7 +95,7 @@ class TransferContext:
     @classmethod
     def from_json(cls, data: str) -> "TransferContext":
         """Create context from JSON string."""
-        return cls(**json.loads(data))
+        return _from_payload(cls, json.loads(data))
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -113,3 +128,8 @@ class TransferRedisChannels:
     def transfer_step_key(transfer_id: str, step: str) -> str:
         """Key used to make provider webhook side effects idempotent."""
         return f"transfer:step:{transfer_id}:{step}"
+
+    @staticmethod
+    def warm_whisper_audio_key(transfer_id: str) -> str:
+        """Redis key for synthesized ARI whisper audio."""
+        return f"transfer:whisper_audio:{transfer_id}"

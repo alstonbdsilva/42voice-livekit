@@ -793,6 +793,9 @@ class TelnyxProvider(TelephonyProvider):
             "webhook_url": webhook_url,
             "webhook_url_method": "POST",
         }
+        from api.services.telephony.warm_transfer import pop_warm_transfer_kwargs
+
+        pop_warm_transfer_kwargs(kwargs)
         payload.update(kwargs)
 
         endpoint = f"{self.TELNYX_API_BASE}/calls"
@@ -842,6 +845,60 @@ class TelnyxProvider(TelephonyProvider):
 
     def supports_transfers(self) -> bool:
         return True
+
+    def supports_warm_transfer(self) -> bool:
+        return True
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        if not call_sid or not self.api_key:
+            return False
+        endpoint = f"{self.TELNYX_API_BASE}/calls/{call_sid}/actions/hangup"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    endpoint, json={}, headers=self._headers()
+                ) as response:
+                    return response.status in (200, 201, 404)
+        except Exception as e:
+            logger.error(f"Failed to hang up Telnyx transfer destination {call_sid}: {e}")
+            return False
+
+    async def gather_using_speak(
+        self,
+        call_control_id: str,
+        *,
+        whisper_message: str,
+        confirmation_timeout: int,
+        accept_digit: str,
+        decline_digit: str,
+    ) -> bool:
+        endpoint = (
+            f"{self.TELNYX_API_BASE}/calls/{call_control_id}/actions/gather_using_speak"
+        )
+        payload = {
+            "payload": whisper_message,
+            "voice": "female",
+            "language": "en-US",
+            "minimum_digits": 1,
+            "maximum_digits": 1,
+            "timeout_millis": int(confirmation_timeout) * 1000,
+            "valid_digits": f"{accept_digit}{decline_digit}",
+        }
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    endpoint, json=payload, headers=self._headers()
+                ) as response:
+                    if response.status in (200, 201):
+                        return True
+                    body = await response.text()
+                    logger.error(
+                        f"Telnyx gather_using_speak failed: {response.status} {body}"
+                    )
+                    return False
+        except Exception as e:
+            logger.error(f"Exception during Telnyx gather_using_speak: {e}")
+            return False
 
     async def create_conference(
         self, seed_call_control_id: str, name: str

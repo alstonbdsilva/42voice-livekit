@@ -23,6 +23,16 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.warm_transfer import (
+    classify_confirmation_digit,
+    is_warm_context,
+    plivo_style_conference_xml,
+    plivo_style_gather_xml,
+    plivo_style_hangup_xml,
+    publish_warm_accept,
+    publish_warm_failure,
+)
+from api.utils.common import get_backend_endpoints
 
 router = APIRouter()
 
@@ -45,6 +55,10 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     <Conference endConferenceOnExit="true">{safe_conference_name}</Conference>
 </Response>"""
     return HTMLResponse(content=xml, media_type="application/xml")
+
+
+def _xml_response(content: str) -> HTMLResponse:
+    return HTMLResponse(content=content, media_type="application/xml")
 
 
 async def _handle_plivo_status_callback(
@@ -222,6 +236,23 @@ async def handle_plivo_transfer_xml(
             transfer_context.call_sid = destination_call_uuid
             await call_transfer_manager.store_transfer_context(transfer_context)
 
+        if is_warm_context(transfer_context):
+            backend_endpoint, _ = await get_backend_endpoints()
+            action_url = (
+                f"{backend_endpoint}/api/v1/telephony/plivo/warm-transfer/"
+                f"{transfer_id}/confirm"
+            )
+            whisper = transfer_context.whisper_message or (
+                "Incoming transfer. Press 1 to accept the call, or press 2 to decline."
+            )
+            return _xml_response(
+                plivo_style_gather_xml(
+                    whisper_message=whisper,
+                    action_url=action_url,
+                    confirmation_timeout=transfer_context.confirmation_timeout,
+                )
+            )
+
         if await call_transfer_manager.claim_transfer_step(
             transfer_id, "destination_answered"
         ):
@@ -239,6 +270,60 @@ async def handle_plivo_transfer_xml(
             )
 
     return _conference_xml_response(transfer_context.conference_name)
+
+
+@router.post("/plivo/warm-transfer/{transfer_id}/confirm", include_in_schema=False)
+async def handle_plivo_warm_transfer_confirm(transfer_id: str, request: Request):
+    """Handle destination DTMF confirmation for a Plivo warm transfer."""
+    form_data = await request.form()
+    data = dict(form_data)
+    call_transfer_manager = await get_call_transfer_manager()
+    transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
+    if not transfer_context:
+        return _hangup_xml_response()
+
+    workflow_run = await db_client.get_workflow_run_by_id(
+        transfer_context.workflow_run_id
+    )
+    if not workflow_run:
+        return _hangup_xml_response()
+    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+    if not workflow:
+        return _hangup_xml_response()
+    provider = await get_telephony_provider_for_run(
+        workflow_run, workflow.organization_id
+    )
+    is_valid = await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    )
+    if not is_valid:
+        logger.warning(f"Invalid Plivo signature for warm confirm {transfer_id}")
+        return _hangup_xml_response()
+
+    digits = data.get("Digits") or data.get("digits")
+    destination_call_uuid = data.get("CallUUID", "") or transfer_context.call_sid
+    outcome = classify_confirmation_digit(
+        digits,
+        accept_digit=transfer_context.accept_digit,
+        decline_digit=transfer_context.decline_digit,
+    )
+    if outcome == "accepted":
+        await publish_warm_accept(
+            call_transfer_manager, transfer_context, destination_call_uuid or ""
+        )
+        return _xml_response(
+            plivo_style_conference_xml(transfer_context.conference_name)
+        )
+
+    reason = "declined" if outcome == "declined" else "unconfirmed_timeout"
+    await publish_warm_failure(
+        call_transfer_manager,
+        transfer_context,
+        transfer_id=transfer_id,
+        call_sid=destination_call_uuid,
+        reason=reason,
+    )
+    return _xml_response(plivo_style_hangup_xml())
 
 
 @router.post("/plivo/transfer-result/{transfer_id}", include_in_schema=False)
@@ -290,6 +375,21 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
 
     if not hangup_cause:
         return {"status": "pending"}
+
+    if is_warm_context(transfer_context) and hangup_cause == "NORMAL_CLEARING":
+        if transfer_context.confirmation_status == "accepted":
+            await call_transfer_manager.remove_transfer_context(transfer_id)
+            return {"status": "success"}
+        await publish_warm_failure(
+            call_transfer_manager,
+            transfer_context,
+            transfer_id=transfer_id,
+            call_sid=destination_call_uuid,
+            reason="declined",
+            message="The transfer destination hung up before accepting.",
+        )
+        await call_transfer_manager.remove_transfer_context(transfer_id)
+        return {"status": "success"}
 
     if hangup_cause == "USER_BUSY":
         transfer_event = TransferEvent(

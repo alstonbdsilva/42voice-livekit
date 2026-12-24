@@ -1402,14 +1402,45 @@ class CloudonixProvider(TelephonyProvider):
                 "is required to place the transfer call."
             )
 
+        from api.services.telephony.warm_transfer import (
+            is_warm_transfer_mode,
+            pop_warm_transfer_kwargs,
+            xml_escape,
+        )
+
+        warm_kwargs = pop_warm_transfer_kwargs(kwargs)
         backend_endpoint, _ = await get_backend_endpoints()
         callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
+
+        if is_warm_transfer_mode(warm_kwargs.get("transfer_mode")):
+            confirm_url = (
+                f"{backend_endpoint}/api/v1/telephony/cloudonix/warm-transfer/"
+                f"{transfer_id}/confirm"
+            )
+            whisper = xml_escape(
+                str(
+                    warm_kwargs.get("whisper_message")
+                    or "Incoming transfer. Press 1 to accept the call, or press 2 to decline."
+                )
+            )
+            timeout_secs = int(warm_kwargs.get("confirmation_timeout") or 15)
+            cxml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                "<Response>"
+                f'<Gather numDigits="1" timeout="{timeout_secs}" action="{xml_escape(confirm_url)}" method="POST">'
+                f"<Say>{whisper}</Say>"
+                "</Gather>"
+                "<Hangup/>"
+                "</Response>"
+            )
+        else:
+            cxml = self._conference_join_cxml(conference_name, callback_url)
 
         endpoint = f"{self.base_url}/calls/{self.domain_id}/application"
         data: Dict[str, Any] = {
             "destination": destination,
             "caller-id": from_number,
-            "cxml": self._conference_join_cxml(conference_name, callback_url),
+            "cxml": cxml,
             "callback": callback_url,
             "timeout": timeout,
         }
@@ -1457,4 +1488,7 @@ class CloudonixProvider(TelephonyProvider):
 
     def supports_transfers(self) -> bool:
         """Cloudonix supports conference-based call transfers."""
+        return True
+
+    def supports_warm_transfer(self) -> bool:
         return True

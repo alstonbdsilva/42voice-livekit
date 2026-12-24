@@ -28,7 +28,9 @@ import {
     createContextDestinationRuleRow,
     type EndCallMessageType,
     type TransferDestinationSource,
+    type TransferMode,
 } from "../../config";
+import { DEFAULT_WARM_WHISPER_MESSAGE } from "../../config";
 
 export interface TransferCallToolConfigProps {
     name: string;
@@ -48,6 +50,16 @@ export interface TransferCallToolConfigProps {
     recordings?: RecordingResponseSchema[];
     timeout?: number;
     onTimeoutChange: (timeout: number) => void;
+    transferMode: TransferMode;
+    onTransferModeChange: (mode: TransferMode) => void;
+    whisperMessage: string;
+    onWhisperMessageChange: (message: string) => void;
+    acceptDigit: string;
+    onAcceptDigitChange: (digit: string) => void;
+    declineDigit: string;
+    onDeclineDigitChange: (digit: string) => void;
+    confirmationTimeout: number;
+    onConfirmationTimeoutChange: (timeout: number) => void;
     callDisposition: string;
     onCallDispositionChange: (disposition: string) => void;
     resolverUrl: string;
@@ -88,6 +100,16 @@ export function TransferCallToolConfig({
     recordings = [],
     timeout,
     onTimeoutChange,
+    transferMode,
+    onTransferModeChange,
+    whisperMessage,
+    onWhisperMessageChange,
+    acceptDigit,
+    onAcceptDigitChange,
+    declineDigit,
+    onDeclineDigitChange,
+    confirmationTimeout,
+    onConfirmationTimeoutChange,
     callDisposition,
     onCallDispositionChange,
     resolverUrl,
@@ -221,6 +243,98 @@ export function TransferCallToolConfig({
                             </div>
                         )}
                     </RadioGroup>
+                </div>
+
+                <div className="grid gap-4 pt-4 border-t">
+                    <Label>Transfer Mode</Label>
+                    <Label className="text-xs text-muted-foreground">
+                        Cold transfer connects as soon as the destination answers. Warm transfer holds the caller, briefs the destination, and waits for them to accept.
+                    </Label>
+                    <RadioGroup
+                        value={transferMode}
+                        onValueChange={(v) => onTransferModeChange(v as TransferMode)}
+                        className="space-y-3"
+                    >
+                        <label
+                            htmlFor="transfer-mode-cold"
+                            className="flex items-center space-x-3 p-3 border rounded-lg hover:bg-muted/50 cursor-pointer"
+                        >
+                            <RadioGroupItem value="cold" id="transfer-mode-cold" />
+                            <div className="flex-1">
+                                <span className="font-medium">Cold Transfer</span>
+                                <p className="text-xs text-muted-foreground">
+                                    Connect the caller as soon as the destination answers.
+                                </p>
+                            </div>
+                        </label>
+                        <label
+                            htmlFor="transfer-mode-warm"
+                            className="flex items-center space-x-3 p-3 border rounded-lg hover:bg-muted/50 cursor-pointer"
+                        >
+                            <RadioGroupItem value="warm" id="transfer-mode-warm" />
+                            <div className="flex-1">
+                                <span className="font-medium">Warm Transfer</span>
+                                <p className="text-xs text-muted-foreground">
+                                    Hold the caller, whisper a briefing to the destination, and connect only after they press accept.
+                                </p>
+                            </div>
+                        </label>
+                    </RadioGroup>
+                    {transferMode === "warm" && (
+                        <div className="space-y-4 rounded-lg border p-4">
+                            <div className="grid gap-2">
+                                <Label htmlFor="warm-whisper-message">Whisper / Briefing Message</Label>
+                                <Label className="text-xs text-muted-foreground">
+                                    Spoken only to the destination. Use {"{{caller_summary}}"} for the live summary from the agent, plus templates such as {"{{initial_context.name}}"}.
+                                </Label>
+                                <Textarea
+                                    id="warm-whisper-message"
+                                    value={whisperMessage}
+                                    onChange={(e) => onWhisperMessageChange(e.target.value)}
+                                    placeholder={DEFAULT_WARM_WHISPER_MESSAGE}
+                                    rows={3}
+                                />
+                            </div>
+                            <div className="grid gap-4 sm:grid-cols-3">
+                                <div className="grid gap-2">
+                                    <Label htmlFor="warm-accept-digit">Accept Digit</Label>
+                                    <Input
+                                        id="warm-accept-digit"
+                                        value={acceptDigit}
+                                        onChange={(e) => onAcceptDigitChange(e.target.value.slice(-1))}
+                                        maxLength={1}
+                                        className="w-20"
+                                    />
+                                </div>
+                                <div className="grid gap-2">
+                                    <Label htmlFor="warm-decline-digit">Decline Digit</Label>
+                                    <Input
+                                        id="warm-decline-digit"
+                                        value={declineDigit}
+                                        onChange={(e) => onDeclineDigitChange(e.target.value.slice(-1))}
+                                        maxLength={1}
+                                        className="w-20"
+                                    />
+                                </div>
+                                <div className="grid gap-2">
+                                    <Label htmlFor="warm-confirmation-timeout">Confirmation Timeout</Label>
+                                    <Input
+                                        id="warm-confirmation-timeout"
+                                        type="number"
+                                        min="5"
+                                        max="60"
+                                        value={confirmationTimeout}
+                                        onChange={(e) => {
+                                            const value = parseInt(e.target.value) || 15;
+                                            onConfirmationTimeoutChange(Math.min(Math.max(value, 5), 60));
+                                        }}
+                                        className="w-28"
+                                    />
+                                    <Label className="text-xs text-muted-foreground">Seconds (5-60)</Label>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
 
                 <div className="grid gap-2 pt-4 border-t">

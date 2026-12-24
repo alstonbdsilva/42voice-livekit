@@ -552,6 +552,14 @@ class TelephonyProvider(ABC):
         """
         pass
 
+    def supports_warm_transfer(self) -> bool:
+        """Return True when this provider can whisper, gather DTMF, and then bridge."""
+        return False
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        """Best-effort hangup of an unaccepted warm-transfer destination leg."""
+        return False
+
     async def transfer_external_pbx_call(
         self,
         *,

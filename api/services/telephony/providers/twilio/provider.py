@@ -641,14 +641,13 @@ class TwilioProvider(TelephonyProvider):
             f"{backend_endpoint}/api/v1/telephony/transfer-result/{transfer_id}"
         )
 
-        # Inline TwiML: when the destination answers, put them into the conference
-        twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Say>You have answered a transfer call. Connecting you now.</Say>
-    <Dial>
-        <Conference endConferenceOnExit="true">{conference_name}</Conference>
-    </Dial>
-</Response>"""
+        from api.services.telephony.warm_transfer import (
+            is_warm_transfer_mode,
+            pop_warm_transfer_kwargs,
+        )
+
+        warm_kwargs = pop_warm_transfer_kwargs(kwargs)
+        warm_transfer = is_warm_transfer_mode(warm_kwargs.get("transfer_mode"))
 
         # Prepare Twilio API call data
         endpoint = f"{self.base_url}/Calls.json"
@@ -656,7 +655,6 @@ class TwilioProvider(TelephonyProvider):
             "To": destination,
             "From": from_number,
             "Timeout": timeout,
-            "Twiml": twiml,
             "StatusCallback": status_callback_url,
             "StatusCallbackEvent": [
                 "answered",
@@ -667,6 +665,24 @@ class TwilioProvider(TelephonyProvider):
             ],
             "StatusCallbackMethod": "POST",
         }
+
+        if warm_transfer:
+            # Destination answers into a whisper/gather webhook. The caller is
+            # not bridged until the destination presses the accept digit.
+            data["Url"] = (
+                f"{backend_endpoint}/api/v1/telephony/twilio/warm-transfer/"
+                f"{transfer_id}"
+            )
+            data["Method"] = "POST"
+        else:
+            # Inline TwiML: when the destination answers, put them into the conference
+            data["Twiml"] = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say>You have answered a transfer call. Connecting you now.</Say>
+    <Dial>
+        <Conference endConferenceOnExit="true">{conference_name}</Conference>
+    </Dial>
+</Response>"""
 
         # Add any additional kwargs
         data.update(kwargs)
@@ -723,3 +739,21 @@ class TwilioProvider(TelephonyProvider):
             True - Twilio provider supports call transfers
         """
         return True
+
+    def supports_warm_transfer(self) -> bool:
+        return True
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        if not call_sid or not self.validate_config():
+            return False
+        endpoint = f"{self.base_url}/Calls/{call_sid}.json"
+        try:
+            async with aiohttp.ClientSession() as session:
+                auth = aiohttp.BasicAuth(self.account_sid, self.auth_token)
+                async with session.post(
+                    endpoint, data={"Status": "completed"}, auth=auth
+                ) as response:
+                    return response.status in (200, 201, 204, 404)
+        except Exception as e:
+            logger.error(f"Failed to hang up Twilio transfer destination {call_sid}: {e}")
+            return False

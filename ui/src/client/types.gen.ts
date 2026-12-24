@@ -6831,6 +6831,36 @@ export type TransferCallConfig = {
      */
     timeout?: number;
     /**
+     * Transfer Mode
+     *
+     * cold connects as soon as the destination answers. warm holds the caller, briefs the destination, and waits for an explicit DTMF accept.
+     */
+    transfer_mode?: 'cold' | 'warm';
+    /**
+     * Whisper Message
+     *
+     * Warm-transfer briefing spoken only to the destination. Supports templates such as {{caller_summary}} and {{initial_context.name}}.
+     */
+    whisper_message?: string | null;
+    /**
+     * Accept Digit
+     *
+     * DTMF digit the destination presses to accept a warm transfer.
+     */
+    accept_digit?: string;
+    /**
+     * Decline Digit
+     *
+     * DTMF digit the destination presses to decline a warm transfer.
+     */
+    decline_digit?: string;
+    /**
+     * Confirmation Timeout
+     *
+     * Seconds to wait for the destination to press accept or decline after the whisper plays.
+     */
+    confirmation_timeout?: number;
+    /**
      * Call Disposition
      *
      * Optional disposition to record after a successful transfer. When omitted, Voice42 records its provider-specific transfer default.

@@ -1,0 +1,409 @@
+"""Shared helpers for cold vs warm call-transfer behavior.
+
+Warm transfer keeps the caller on hold while the destination is dialed,
+plays a whisper/briefing to the destination only, and waits for an explicit
+DTMF accept before bridging. Voicemail and unanswered confirmation time out
+instead of connecting the caller.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+from typing import Any, Dict, Optional
+from xml.sax.saxutils import escape
+
+from loguru import logger
+
+from api.services.telephony.transfer_event_protocol import (
+    TransferContext,
+    TransferEvent,
+    TransferEventType,
+)
+from api.utils.template_renderer import render_template
+
+TRANSFER_MODE_COLD = "cold"
+TRANSFER_MODE_WARM = "warm"
+
+DEFAULT_ACCEPT_DIGIT = "1"
+DEFAULT_DECLINE_DIGIT = "2"
+DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 15
+MIN_CONFIRMATION_TIMEOUT_SECONDS = 5
+MAX_CONFIRMATION_TIMEOUT_SECONDS = 60
+WARM_TRANSFER_WAIT_BUFFER_SECONDS = 10
+
+DEFAULT_WHISPER_MESSAGE = (
+    "Incoming transfer{{caller_summary}}. "
+    "Press 1 to accept the call, or press 2 to decline."
+)
+
+WARM_KWARG_KEYS = (
+    "transfer_mode",
+    "whisper_message",
+    "accept_digit",
+    "decline_digit",
+    "confirmation_timeout",
+)
+
+FAILURE_MESSAGES = {
+    "declined": (
+        "The person declined the transfer. Apologize to the caller, then offer "
+        "to take a message or arrange a callback."
+    ),
+    "unconfirmed_timeout": (
+        "The destination did not confirm the transfer. This often means "
+        "voicemail or an unavailable person. Apologize to the caller, then "
+        "offer to take a message or arrange a callback."
+    ),
+    "no_answer": (
+        "The transfer call was not answered. The person may be busy or "
+        "unavailable right now. Apologize to the caller, then offer to take "
+        "a message or arrange a callback."
+    ),
+    "busy": (
+        "The transfer destination is busy. Apologize to the caller, then "
+        "offer to take a message or arrange a callback."
+    ),
+    "failed": (
+        "The transfer could not be completed. Apologize to the caller, then "
+        "offer to take a message or arrange a callback."
+    ),
+    "call_failed": (
+        "The transfer call failed to connect. Apologize to the caller, then "
+        "offer to take a message or arrange a callback."
+    ),
+    "timeout": (
+        "The transfer timed out before the destination accepted. Apologize "
+        "to the caller, then offer to take a message or arrange a callback."
+    ),
+}
+
+_DIGIT_RE = re.compile(r"^[0-9*#]$")
+
+
+def normalize_transfer_mode(value: Any) -> str:
+    mode = str(value or TRANSFER_MODE_COLD).strip().lower()
+    if mode == TRANSFER_MODE_WARM:
+        return TRANSFER_MODE_WARM
+    return TRANSFER_MODE_COLD
+
+
+def is_warm_transfer_mode(value: Any) -> bool:
+    return normalize_transfer_mode(value) == TRANSFER_MODE_WARM
+
+
+def is_warm_context(context: Optional[TransferContext]) -> bool:
+    return bool(context) and is_warm_transfer_mode(
+        getattr(context, "transfer_mode", TRANSFER_MODE_COLD)
+    )
+
+
+def clamp_confirmation_timeout(value: Any) -> int:
+    try:
+        timeout = int(value)
+    except (TypeError, ValueError):
+        timeout = DEFAULT_CONFIRMATION_TIMEOUT_SECONDS
+    return min(
+        max(timeout, MIN_CONFIRMATION_TIMEOUT_SECONDS),
+        MAX_CONFIRMATION_TIMEOUT_SECONDS,
+    )
+
+
+def normalize_digit(value: Any, default: str) -> str:
+    digit = str(value or default).strip()
+    if _DIGIT_RE.match(digit):
+        return digit
+    return default
+
+
+def pop_warm_transfer_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove warm-transfer kwargs so they are not forwarded to carrier APIs."""
+    extracted = {}
+    for key in WARM_KWARG_KEYS:
+        if key in kwargs:
+            extracted[key] = kwargs.pop(key)
+    return extracted
+
+
+def warm_wait_timeout_seconds(
+    ring_timeout: int, confirmation_timeout: int
+) -> float:
+    return float(ring_timeout) + float(confirmation_timeout) + float(
+        WARM_TRANSFER_WAIT_BUFFER_SECONDS
+    )
+
+
+def _context_render_vars(
+    call_context_vars: Optional[Dict[str, Any]],
+    gathered_context_vars: Optional[Dict[str, Any]],
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    initial = dict(call_context_vars or {})
+    gathered = dict(gathered_context_vars or {})
+    render_context: Dict[str, Any] = {
+        **initial,
+        **gathered,
+        "initial_context": initial,
+        "gathered_context": gathered,
+    }
+    if extra:
+        render_context.update(extra)
+    return render_context
+
+
+def format_caller_summary(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text[0] in {",", ".", ":", ";", "-", " "}:
+        return text
+    return f" {text}"
+
+
+def render_whisper_message(
+    *,
+    template: Optional[str],
+    caller_summary: Optional[str] = None,
+    live_whisper_message: Optional[str] = None,
+    accept_digit: str = DEFAULT_ACCEPT_DIGIT,
+    decline_digit: str = DEFAULT_DECLINE_DIGIT,
+    call_context_vars: Optional[Dict[str, Any]] = None,
+    gathered_context_vars: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Render the destination-only briefing, including confirmation instructions."""
+    summary = format_caller_summary(caller_summary)
+    extra = {
+        "caller_summary": summary,
+        "accept_digit": accept_digit,
+        "decline_digit": decline_digit,
+    }
+    source = (live_whisper_message or template or DEFAULT_WHISPER_MESSAGE).strip()
+    rendered = render_template(
+        source, _context_render_vars(call_context_vars, gathered_context_vars, extra)
+    )
+    message = str(rendered or "").strip() or DEFAULT_WHISPER_MESSAGE
+    confirmation_hint = (
+        f"Press {accept_digit} to accept the call, or press {decline_digit} to decline."
+    )
+    if confirmation_hint.lower() not in message.lower() and (
+        f"press {accept_digit}" not in message.lower()
+    ):
+        message = f"{message.rstrip('.')} . {confirmation_hint}".replace(" .", ".")
+    return message
+
+
+def failure_message(reason: Optional[str]) -> str:
+    if not reason:
+        return FAILURE_MESSAGES["failed"]
+    return FAILURE_MESSAGES.get(reason, FAILURE_MESSAGES["failed"])
+
+
+def xml_escape(value: str) -> str:
+    return escape(value or "", {'"': "&quot;", "'": "&apos;"})
+
+
+def twilio_gather_twiml(
+    *,
+    whisper_message: str,
+    action_url: str,
+    timeout_url: str,
+    confirmation_timeout: int,
+) -> str:
+    timeout = clamp_confirmation_timeout(confirmation_timeout)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Gather numDigits="1" timeout="{timeout}" action="{xml_escape(action_url)}" method="POST">
+        <Say voice="alice">{xml_escape(whisper_message)}</Say>
+    </Gather>
+    <Redirect method="POST">{xml_escape(timeout_url)}</Redirect>
+</Response>"""
+
+
+def twilio_conference_twiml(conference_name: str) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say voice="alice">Connecting you now.</Say>
+    <Dial>
+        <Conference endConferenceOnExit="true">{xml_escape(conference_name)}</Conference>
+    </Dial>
+</Response>"""
+
+
+def twilio_hangup_twiml(message: Optional[str] = None) -> str:
+    say = f"<Say voice=\"alice\">{xml_escape(message)}</Say>" if message else ""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    {say}
+    <Hangup/>
+</Response>"""
+
+
+def plivo_style_gather_xml(
+    *,
+    whisper_message: str,
+    action_url: str,
+    confirmation_timeout: int,
+    speak_voice: Optional[str] = None,
+) -> str:
+    timeout = clamp_confirmation_timeout(confirmation_timeout)
+    voice_attr = f' voice="{xml_escape(speak_voice)}"' if speak_voice else ""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <GetDigits action="{xml_escape(action_url)}" method="POST" timeout="{timeout}" numDigits="1" retries="1">
+        <Speak{voice_attr}>{xml_escape(whisper_message)}</Speak>
+    </GetDigits>
+    <Speak{voice_attr}>No confirmation received. Goodbye.</Speak>
+    <Hangup/>
+</Response>"""
+
+
+def plivo_style_conference_xml(
+    conference_name: str, speak_voice: Optional[str] = None
+) -> str:
+    voice_attr = f' voice="{xml_escape(speak_voice)}"' if speak_voice else ""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Speak{voice_attr}>Connecting you now.</Speak>
+    <Conference endConferenceOnExit="true">{xml_escape(conference_name)}</Conference>
+</Response>"""
+
+
+def plivo_style_hangup_xml() -> str:
+    return '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>'
+
+
+def classify_confirmation_digit(
+    digits: Optional[str],
+    *,
+    accept_digit: str,
+    decline_digit: str,
+) -> str:
+    pressed = str(digits or "").strip()
+    if pressed == accept_digit:
+        return "accepted"
+    if pressed == decline_digit:
+        return "declined"
+    if not pressed:
+        return "unconfirmed_timeout"
+    return "invalid"
+
+
+def accepted_event(
+    context: TransferContext, destination_call_sid: Optional[str]
+) -> TransferEvent:
+    return TransferEvent(
+        type=TransferEventType.DESTINATION_ANSWERED,
+        transfer_id=context.transfer_id,
+        original_call_sid=context.original_call_sid,
+        transfer_call_sid=destination_call_sid or context.call_sid,
+        conference_name=context.conference_name,
+        message="Transfer destination accepted — connecting calls.",
+        status="success",
+        action="destination_answered",
+    )
+
+
+def failed_event(
+    context: Optional[TransferContext],
+    *,
+    transfer_id: str,
+    destination_call_sid: Optional[str],
+    reason: str,
+    message: Optional[str] = None,
+) -> TransferEvent:
+    return TransferEvent(
+        type=TransferEventType.TRANSFER_FAILED,
+        transfer_id=transfer_id,
+        original_call_sid=context.original_call_sid if context else "",
+        transfer_call_sid=destination_call_sid,
+        conference_name=context.conference_name if context else None,
+        message=message or failure_message(reason),
+        status="transfer_failed",
+        action="transfer_failed",
+        reason=reason,
+        end_call=True,
+    )
+
+
+async def publish_warm_accept(manager, context: TransferContext, call_sid: str) -> bool:
+    if not await manager.claim_transfer_step(context.transfer_id, "transfer_completed"):
+        return False
+    await manager.claim_transfer_step(context.transfer_id, "destination_answered")
+    context.confirmation_status = "accepted"
+    if call_sid:
+        context.call_sid = call_sid
+    await manager.store_transfer_context(context)
+    await manager.publish_transfer_event(accepted_event(context, call_sid))
+    return True
+
+
+async def publish_warm_failure(
+    manager,
+    context: Optional[TransferContext],
+    *,
+    transfer_id: str,
+    call_sid: Optional[str],
+    reason: str,
+    message: Optional[str] = None,
+) -> bool:
+    if context and context.confirmation_status == "accepted":
+        return False
+    if not await manager.claim_transfer_step(transfer_id, "transfer_completed"):
+        return False
+    await manager.claim_transfer_step(transfer_id, "failure_reported")
+    if context:
+        context.confirmation_status = reason
+        await manager.store_transfer_context(context)
+    await manager.publish_transfer_event(
+        failed_event(
+            context,
+            transfer_id=transfer_id,
+            destination_call_sid=call_sid,
+            reason=reason,
+            message=message,
+        )
+    )
+    return True
+
+
+def synthesize_whisper_wav(text: str) -> bytes:
+    """Generate an 8kHz mono WAV for ARI playback.
+
+    Uses espeak-ng when available. Falls back to a short silent WAV so the
+    confirmation window can still run if speech synthesis is unavailable.
+    """
+    cleaned = " ".join((text or "").split()) or DEFAULT_WHISPER_MESSAGE
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "whisper.wav"
+            subprocess.run(
+                [
+                    "espeak-ng",
+                    "-w",
+                    str(wav_path),
+                    "-s",
+                    "140",
+                    "-v",
+                    "en",
+                    cleaned,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            audio = wav_path.read_bytes()
+            if audio:
+                return audio
+    except Exception as exc:
+        logger.warning(f"Warm-transfer TTS synthesis failed: {exc}")
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(8000)
+        wav_file.writeframes(b"\x00\x00" * 8000)
+    return buffer.getvalue()
