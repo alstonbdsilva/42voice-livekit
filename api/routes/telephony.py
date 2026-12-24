@@ -17,6 +17,7 @@ from fastapi import (
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 from pydantic import BaseModel
+from starlette.responses import Response
 from starlette.websockets import WebSocketDisconnect
 
 from api.db import db_client
@@ -1190,6 +1191,26 @@ async def handle_inbound_telephony(
         return generic_hangup_response()
 
 
+@router.get("/ari/warm-whisper/{transfer_id}.wav", include_in_schema=False)
+async def serve_ari_warm_whisper(transfer_id: str, request: Request):
+    """Serve synthesized whisper audio for Asterisk ARI playback."""
+    import base64
+
+    from api.services.telephony.transfer_event_protocol import TransferRedisChannels
+    from api.services.telephony.warm_transfer import verify_transfer_token
+
+    token = request.query_params.get("token")
+    if not verify_transfer_token(transfer_id, "whisper", token):
+        raise HTTPException(status_code=401, detail="Invalid whisper token")
+
+    manager = await get_call_transfer_manager()
+    redis = await manager._get_redis()
+    encoded = await redis.get(TransferRedisChannels.warm_whisper_audio_key(transfer_id))
+    if not encoded:
+        raise HTTPException(status_code=404, detail="Whisper audio not found")
+    return Response(content=base64.b64decode(encoded), media_type="audio/wav")
+
+
 @router.post("/transfer-result/{transfer_id}")
 async def complete_transfer_function_call(transfer_id: str, request: Request):
     """Webhook endpoint to complete the function call with transfer result.
@@ -1209,12 +1230,66 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
     # Get transfer context from Redis for additional information
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
+    if not transfer_context or not transfer_context.workflow_run_id:
+        raise HTTPException(status_code=404, detail="Unknown transfer")
+
+    from api.services.telephony.factory import get_telephony_provider_for_run
+    from api.services.telephony.warm_transfer import destination_leg_matches
+
+    workflow_run = await db_client.get_workflow_run_by_id(
+        transfer_context.workflow_run_id
+    )
+    if not workflow_run:
+        raise HTTPException(status_code=404, detail="Unknown transfer")
+    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Unknown transfer")
+    provider = await get_telephony_provider_for_run(
+        workflow_run, workflow.organization_id
+    )
+    if not await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        logger.warning(f"Invalid Twilio signature for transfer-result {transfer_id}")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if transfer_context.call_sid and not destination_leg_matches(
+        transfer_context, call_sid
+    ):
+        logger.warning(
+            f"Transfer-result CallSid mismatch for {transfer_id}"
+        )
+        raise HTTPException(status_code=403, detail="Call SID mismatch")
 
     original_call_sid = transfer_context.original_call_sid if transfer_context else None
     conference_name = transfer_context.conference_name if transfer_context else None
+    from api.services.telephony.warm_transfer import (
+        failure_message,
+        is_warm_context,
+    )
 
+    warm_transfer = is_warm_context(transfer_context)
+
+    # Warm transfer: answering only starts the whisper/gather. Bridging waits
+    # until the destination presses the accept digit.
+    if warm_transfer and call_status in ("in-progress", "answered"):
+        logger.info(
+            f"Warm transfer {transfer_id} destination answered; waiting for DTMF confirmation"
+        )
+        return {"status": "pending"}
+
+    if warm_transfer and call_status == "completed":
+        if transfer_context and transfer_context.confirmation_status == "accepted":
+            return {"status": "completed"}
+        result = {
+            "status": "transfer_failed",
+            "reason": "declined",
+            "message": failure_message("declined"),
+            "action": "transfer_failed",
+            "call_sid": call_sid,
+            "end_call": True,
+        }
     # Determine the result based on call status with user-friendly messaging
-    if call_status in ("in-progress", "answered"):
+    elif call_status in ("in-progress", "answered"):
         result = {
             "status": "success",
             "message": "Great! The destination number answered. Let me transfer you now.",
@@ -1278,7 +1353,29 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             reason=result.get("reason"),
         )
 
-        # Publish the event via Redis
+        # Warm outcomes share the transfer_completed claim used by confirm
+        # handlers so a status callback cannot override accept/decline.
+        if warm_transfer:
+            from api.services.telephony.warm_transfer import (
+                publish_warm_accept,
+                publish_warm_failure,
+            )
+
+            if event_type == TransferEventType.DESTINATION_ANSWERED:
+                await publish_warm_accept(
+                    call_transfer_manager, transfer_context, call_sid
+                )
+            else:
+                await publish_warm_failure(
+                    call_transfer_manager,
+                    transfer_context,
+                    transfer_id=transfer_id,
+                    call_sid=call_sid,
+                    reason=result.get("reason") or "failed",
+                    message=result.get("message"),
+                )
+            return {"status": "completed", "result": result}
+
         await call_transfer_manager.publish_transfer_event(transfer_event)
         logger.info(
             f"Published {event_type} event for {transfer_id} with result: {result['status']}"

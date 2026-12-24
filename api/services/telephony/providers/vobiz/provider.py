@@ -791,19 +791,102 @@ class VobizProvider(TelephonyProvider):
         timeout: int = 30,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """
-        Vobiz provider does not support call transfers.
+        """Dial the transfer destination and point its answer URL at conference XML.
 
-        Raises:
-            NotImplementedError: Vobiz call transfers are yet to be implemented
+        Vobiz is Plivo-compatible: the destination answer callback seeds the
+        conference (or starts a warm-transfer whisper/gather), and the original
+        caller is redirected later by ``VobizConferenceStrategy``.
         """
-        raise NotImplementedError("Vobiz provider does not support call transfers")
+        if not self.validate_config():
+            raise ValueError("Vobiz provider not properly configured")
+
+        from api.services.telephony.warm_transfer import pop_warm_transfer_kwargs
+
+        pop_warm_transfer_kwargs(kwargs)
+
+        from_number = self.select_from_number()
+        logger.info(f"Selected Vobiz phone number {from_number} for transfer call")
+
+        backend_endpoint, _ = await get_backend_endpoints()
+        answer_url = (
+            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-xml/"
+            f"{conference_name}/{transfer_id}"
+        )
+        hangup_url = (
+            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/{transfer_id}"
+        )
+
+        endpoint = f"{self.base_url}/v1/Account/{self.auth_id}/Call/"
+        data = {
+            "to": destination.lstrip("+"),
+            "from": from_number.lstrip("+"),
+            "answer_url": answer_url,
+            "answer_method": "POST",
+            "hangup_url": hangup_url,
+            "hangup_method": "POST",
+            "ring_timeout": timeout,
+        }
+        headers = {
+            "X-Auth-ID": self.auth_id,
+            "X-Auth-Token": self.auth_token,
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(endpoint, json=data, headers=headers) as response:
+                    response_status = response.status
+                    response_text = await response.text()
+                    logger.info(
+                        f"Vobiz transfer destination API response: {response_status}"
+                    )
+                    if response_status not in (200, 201, 202):
+                        raise Exception(
+                            f"Vobiz API call failed with status {response_status}: "
+                            f"{response_text}"
+                        )
+                    response_data = json.loads(response_text)
+                    request_uuid = (
+                        response_data.get("request_uuid")
+                        or response_data.get("RequestUUID")
+                        or response_data.get("call_uuid")
+                        or response_data.get("CallUUID")
+                    )
+                    if not request_uuid:
+                        raise Exception(
+                            "Vobiz transfer response missing call identifier: "
+                            f"{response_data}"
+                        )
+                    return {
+                        "call_sid": request_uuid,
+                        "status": "queued",
+                        "provider": self.PROVIDER_NAME,
+                        "from_number": from_number,
+                        "to_number": destination,
+                        "raw_response": response_data,
+                    }
+        except Exception as e:
+            logger.error(f"Error initiating Vobiz transfer call: {e}")
+            raise
 
     def supports_transfers(self) -> bool:
-        """
-        Vobiz does not support call transfers.
+        return True
 
-        Returns:
-            False - Vobiz provider does not support call transfers
-        """
-        return False
+    def supports_warm_transfer(self) -> bool:
+        return True
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        if not call_sid or not self.validate_config():
+            return False
+        endpoint = f"{self.base_url}/v1/Account/{self.auth_id}/Call/{call_sid}/"
+        headers = {
+            "X-Auth-ID": self.auth_id,
+            "X-Auth-Token": self.auth_token,
+        }
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.delete(endpoint, headers=headers) as response:
+                    return response.status in (200, 204, 404)
+        except Exception as e:
+            logger.error(f"Failed to hang up Vobiz transfer destination {call_sid}: {e}")
+            return False

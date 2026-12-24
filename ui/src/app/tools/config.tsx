@@ -23,6 +23,10 @@ export type ToolCategory = "http_api" | "end_call" | "transfer_call" | "transfer
 
 export type EndCallMessageType = "none" | "custom" | "audio";
 export type TransferDestinationSource = "static" | "dynamic" | "context_mapping";
+export type TransferMode = "cold" | "warm";
+
+export const DEFAULT_WARM_WHISPER_MESSAGE =
+    "Incoming transfer{{caller_summary}}. Press 1 to accept the call, or press 2 to decline.";
 
 export interface ContextDestinationRouteRow extends ContextDestinationRoute {
     id: string;
@@ -255,6 +259,11 @@ export const DEFAULT_TRANSFER_CALL_CONFIG: TransferCallConfig = {
     messageType: "none",
     customMessage: "",
     timeout: 30,
+    transfer_mode: "cold",
+    whisper_message: DEFAULT_WARM_WHISPER_MESSAGE,
+    accept_digit: "1",
+    decline_digit: "2",
+    confirmation_timeout: 15,
 };
 
 export interface CalendarConfig {

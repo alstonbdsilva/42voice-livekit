@@ -119,6 +119,31 @@ def tool_to_function_schema(tool: Any) -> dict[str, Any]:
         if param_required:
             required.append(param_name)
 
+    if (
+        definition.get("type") == "transfer_call"
+        and str(config.get("transfer_mode") or "cold").lower() == "warm"
+    ):
+        properties.setdefault(
+            "caller_summary",
+            {
+                "type": "string",
+                "description": (
+                    "Brief summary of who is calling and why, announced only to "
+                    "the person receiving the warm transfer."
+                ),
+            },
+        )
+        properties.setdefault(
+            "reason",
+            {
+                "type": "string",
+                "description": (
+                    "Why the caller needs this person. Used in the warm-transfer "
+                    "whisper if caller_summary is omitted."
+                ),
+            },
+        )
+
     # If this is an end_call tool with endCallReason enabled, add a required 'reason' parameter
     if definition.get("type") == "end_call" and config.get("endCallReason", False):
         default_description = (

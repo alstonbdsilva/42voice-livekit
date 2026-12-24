@@ -6,9 +6,10 @@ provider registry — see ProviderSpec.router.
 
 import json
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
+from starlette.responses import HTMLResponse
 
 from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
@@ -22,6 +23,18 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.warm_transfer import (
+    append_transfer_token,
+    classify_confirmation_digit,
+    destination_leg_matches,
+    is_warm_context,
+    publish_warm_accept,
+    publish_warm_failure,
+    twilio_hangup_twiml,
+    verify_transfer_token,
+    xml_escape,
+)
+from api.utils.common import get_backend_endpoints
 
 router = APIRouter()
 
@@ -76,6 +89,27 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
         )
         return {"status": "ignored", "reason": "unknown_transfer"}
 
+    workflow_run = await db_client.get_workflow_run_by_id(
+        transfer_context.workflow_run_id
+    )
+    if not workflow_run:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+    if not workflow:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    provider = await get_telephony_provider_for_run(
+        workflow_run, workflow.organization_id
+    )
+    if not await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        logger.warning(f"Invalid Cloudonix signature for transfer {transfer_id}")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if destination_token and transfer_context.call_sid and not destination_leg_matches(
+        transfer_context, destination_token
+    ):
+        raise HTTPException(status_code=403, detail="Session mismatch")
+
     original_call_sid = transfer_context.original_call_sid
     conference_name = transfer_context.conference_name
 
@@ -90,6 +124,43 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
             status="success",
             action="destination_answered",
         )
+        if is_warm_context(transfer_context):
+            if transfer_context.confirmation_status != "accepted":
+                return {"status": "pending"}
+            await publish_warm_accept(
+                call_transfer_manager, transfer_context, destination_token
+            )
+            return {"status": "completed"}
+    elif outboundCallStatus in _CLOUDONIX_TRANSFER_FAILURE_STATUSES or (
+        is_warm_context(transfer_context)
+        and outboundCallStatus in {"completed", "hangup"}
+        and transfer_context.confirmation_status != "accepted"
+    ):
+        if is_warm_context(transfer_context) and outboundCallStatus in {
+            "completed",
+            "hangup",
+        }:
+            await publish_warm_failure(
+                call_transfer_manager,
+                transfer_context,
+                transfer_id=transfer_id,
+                call_sid=destination_token,
+                reason="unconfirmed_timeout",
+            )
+            return {"status": "completed"}
+        event = TransferEvent(
+            type=TransferEventType.TRANSFER_FAILED,
+            transfer_id=transfer_id,
+            original_call_sid=original_call_sid or "",
+            transfer_call_sid=destination_token,
+            conference_name=conference_name,
+            message="The transfer call could not be completed.",
+            status="transfer_failed",
+            action="transfer_failed",
+            reason=outboundCallStatus,
+        )
+        await call_transfer_manager.publish_transfer_event(event)
+        return {"status": "completed"}
     elif outboundCallStatus in _CLOUDONIX_TRANSFER_FAILURE_STATUSES:
         event = TransferEvent(
             type=TransferEventType.TRANSFER_FAILED,
@@ -111,6 +182,103 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
 
     await call_transfer_manager.publish_transfer_event(event)
     return {"status": "completed"}
+
+
+@router.post("/cloudonix/warm-transfer/{transfer_id}/confirm", include_in_schema=False)
+async def handle_cloudonix_warm_transfer_confirm(transfer_id: str, request: Request):
+    """Handle destination DTMF confirmation for a Cloudonix warm transfer."""
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        data = await request.json()
+    else:
+        data = dict(await request.form())
+    if isinstance(data, list):
+        data = data[0] if data else {}
+
+    manager = await get_call_transfer_manager()
+    transfer_context = await manager.get_transfer_context(transfer_id)
+    if not transfer_context or not is_warm_context(transfer_context):
+        return HTMLResponse(content=twilio_hangup_twiml(), media_type="application/xml")
+
+    token_ok = verify_transfer_token(
+        transfer_id, "cloudonix-confirm", request.query_params.get("token")
+    )
+    workflow_run = await db_client.get_workflow_run_by_id(
+        transfer_context.workflow_run_id
+    )
+    provider = None
+    if workflow_run:
+        workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+        if workflow:
+            provider = await get_telephony_provider_for_run(
+                workflow_run, workflow.organization_id
+            )
+    api_key_ok = False
+    if provider:
+        api_key_ok = await provider.verify_inbound_signature(
+            str(request.url), data, dict(request.headers)
+        )
+    if not token_ok and not api_key_ok:
+        logger.warning(f"Unauthenticated Cloudonix warm confirm for {transfer_id}")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    digits = data.get("Digits") or data.get("digits")
+    destination_token = data.get("CallSid") or data.get("Session") or ""
+    if not destination_leg_matches(transfer_context, destination_token):
+        logger.warning(f"Cloudonix warm confirm session mismatch for {transfer_id}")
+        return HTMLResponse(content=twilio_hangup_twiml(), media_type="application/xml")
+    outcome = classify_confirmation_digit(
+        digits,
+        accept_digit=transfer_context.accept_digit,
+        decline_digit=transfer_context.decline_digit,
+    )
+    if outcome == "accepted":
+        await publish_warm_accept(manager, transfer_context, destination_token or "")
+        backend_endpoint, _ = await get_backend_endpoints()
+        callback_url = (
+            f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
+        )
+        cxml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response><Dial>"
+            f'<Conference endConferenceOnExit="true" statusCallback="{xml_escape(callback_url)}" '
+            f'statusCallbackEvent="join" holdMusic="false">{xml_escape(transfer_context.conference_name)}'
+            "</Conference></Dial></Response>"
+        )
+        return HTMLResponse(content=cxml, media_type="application/xml")
+
+    if outcome == "invalid" and await manager.claim_transfer_step(
+        transfer_id, "warm_invalid_retry"
+    ):
+        backend_endpoint, _ = await get_backend_endpoints()
+        confirm_url = append_transfer_token(
+            f"{backend_endpoint}/api/v1/telephony/cloudonix/warm-transfer/"
+            f"{transfer_id}/confirm",
+            transfer_id,
+            "cloudonix-confirm",
+        )
+        whisper = xml_escape(
+            transfer_context.whisper_message
+            or "Incoming transfer. Press 1 to accept the call, or press 2 to decline."
+        )
+        cxml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            f'<Gather numDigits="1" timeout="{int(transfer_context.confirmation_timeout)}" '
+            f'action="{xml_escape(confirm_url)}" method="POST">'
+            f"<Say>{whisper}</Say></Gather><Hangup/></Response>"
+        )
+        return HTMLResponse(content=cxml, media_type="application/xml")
+
+    reason = "declined" if outcome == "declined" else "unconfirmed_timeout"
+    await publish_warm_failure(
+        manager,
+        transfer_context,
+        transfer_id=transfer_id,
+        call_sid=destination_token,
+        reason=reason,
+    )
+    return HTMLResponse(content=twilio_hangup_twiml(), media_type="application/xml")
 
 
 @router.post("/cloudonix/status-callback/{workflow_run_id}")

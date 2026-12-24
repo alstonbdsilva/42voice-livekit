@@ -400,6 +400,12 @@ class ARIProvider(TelephonyProvider):
         """ARI supports call transfers via bridge manipulation."""
         return True
 
+    def supports_warm_transfer(self) -> bool:
+        return True
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        return await self.hangup_channel(call_sid)
+
     async def transfer_external_pbx_call(
         self,
         *,
@@ -501,6 +507,9 @@ class ARIProvider(TelephonyProvider):
         from api.services.telephony.call_transfer_manager import (
             get_call_transfer_manager,
         )
+        from api.services.telephony.warm_transfer import pop_warm_transfer_kwargs
+
+        pop_warm_transfer_kwargs(kwargs)
 
         # Get call transfer manager for event correlation mapping
         call_transfer_manager = await get_call_transfer_manager()

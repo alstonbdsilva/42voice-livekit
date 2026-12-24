@@ -395,6 +395,41 @@ class TransferCallConfig(BaseModel):
         le=120,
         description="Maximum seconds to wait for the destination to answer.",
     )
+    transfer_mode: Literal["cold", "warm"] = Field(
+        default="cold",
+        description=(
+            "cold connects as soon as the destination answers. warm holds the "
+            "caller, briefs the destination, and waits for an explicit DTMF accept."
+        ),
+    )
+    whisper_message: str | None = Field(
+        default=None,
+        description=(
+            "Warm-transfer briefing spoken only to the destination. Supports "
+            "templates such as {{caller_summary}} and {{initial_context.name}}."
+        ),
+    )
+    accept_digit: str = Field(
+        default="1",
+        min_length=1,
+        max_length=1,
+        description="DTMF digit the destination presses to accept a warm transfer.",
+    )
+    decline_digit: str = Field(
+        default="2",
+        min_length=1,
+        max_length=1,
+        description="DTMF digit the destination presses to decline a warm transfer.",
+    )
+    confirmation_timeout: int = Field(
+        default=15,
+        ge=5,
+        le=60,
+        description=(
+            "Seconds to wait for the destination to press accept or decline "
+            "after the whisper plays."
+        ),
+    )
     call_disposition: str | None = Field(
         default=None,
         max_length=MAX_TRANSFER_CALL_DISPOSITION_LENGTH,
@@ -426,6 +461,28 @@ class TransferCallConfig(BaseModel):
             value = value.strip()
             return value or None
         return value
+
+    @field_validator("whisper_message", mode="before")
+    @classmethod
+    def normalize_whisper_message(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("accept_digit", "decline_digit")
+    @classmethod
+    def validate_confirmation_digit(cls, value: str) -> str:
+        digit = (value or "").strip()
+        if digit not in set("0123456789*#"):
+            raise ValueError("confirmation digits must be a single DTMF key")
+        return digit
+
+    @model_validator(mode="after")
+    def validate_warm_transfer_digits(self):
+        if self.accept_digit == self.decline_digit:
+            raise ValueError("accept_digit and decline_digit must be different")
+        return self
 
     @model_validator(mode="after")
     def validate_destination_source_config(self):

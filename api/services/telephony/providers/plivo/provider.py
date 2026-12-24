@@ -602,6 +602,9 @@ class PlivoProvider(TelephonyProvider):
 
         backend_endpoint, _ = await get_backend_endpoints()
 
+        from api.services.telephony.warm_transfer import pop_warm_transfer_kwargs
+
+        pop_warm_transfer_kwargs(kwargs)
         answer_url = f"{backend_endpoint}/api/v1/telephony/plivo/transfer-xml/{conference_name}/{transfer_id}"
         hangup_url = (
             f"{backend_endpoint}/api/v1/telephony/plivo/transfer-result/{transfer_id}"
@@ -673,3 +676,19 @@ class PlivoProvider(TelephonyProvider):
 
     def supports_transfers(self) -> bool:
         return True
+
+    def supports_warm_transfer(self) -> bool:
+        return True
+
+    async def hangup_transfer_destination(self, call_sid: str) -> bool:
+        if not call_sid or not self.validate_config():
+            return False
+        endpoint = f"{self.base_url}/Call/{call_sid}/"
+        try:
+            async with aiohttp.ClientSession() as session:
+                auth = aiohttp.BasicAuth(self.auth_id, self.auth_token)
+                async with session.delete(endpoint, auth=auth) as response:
+                    return response.status in (200, 204, 404)
+        except Exception as e:
+            logger.error(f"Failed to hang up Plivo transfer destination {call_sid}: {e}")
+            return False

@@ -27,6 +27,14 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.warm_transfer import (
+    classify_confirmation_digit,
+    destination_leg_matches,
+    is_warm_context,
+    mask_digit,
+    publish_warm_accept,
+    publish_warm_failure,
+)
 
 router = APIRouter()
 
@@ -156,16 +164,20 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         - call.answered: https://developers.telnyx.com/api-reference/callbacks/call-answered
         - call.hangup:   https://developers.telnyx.com/api-reference/callbacks/call-hangup
     """
-    event_data = await request.json()
-    logger.info(
-        f"Telnyx transfer-result webhook (transfer_id={transfer_id}): "
-        f"{json.dumps(event_data)}"
-    )
+    try:
+        raw_body = (await request.body()).decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Webhook body is not valid UTF-8")
+    event_data = json.loads(raw_body)
 
     data = event_data.get("data", {})
     event_type = normalize_event_type(data.get("event_type", ""))
     payload = data.get("payload", {})
     call_control_id = payload.get("call_control_id", "")
+    logger.info(
+        f"Telnyx transfer-result webhook (transfer_id={transfer_id}): "
+        f"event_type={event_type} digit={mask_digit(payload.get('digits') or payload.get('digit'))}"
+    )
 
     # Pre-answer events carry no outcome — wait for answered/hangup.
     if event_type in ("call.initiated", "call.bridging", "streaming.started"):
@@ -173,8 +185,143 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
 
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
+    if not transfer_context:
+        raise HTTPException(status_code=404, detail="Unknown transfer")
+
+    provider = await _resolve_telnyx_provider(transfer_context)
+    if not provider or not await provider.verify_inbound_signature(
+        "", event_data, dict(request.headers), raw_body
+    ):
+        logger.warning(f"Invalid Telnyx signature for transfer {transfer_id}")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
     original_call_sid = transfer_context.original_call_sid if transfer_context else ""
     conference_name = transfer_context.conference_name if transfer_context else None
+
+    if (
+        event_type != "call.answered"
+        and transfer_context.call_sid
+        and call_control_id
+        and not destination_leg_matches(transfer_context, call_control_id)
+    ):
+        logger.warning(f"Telnyx transfer {transfer_id} call_control_id mismatch")
+        raise HTTPException(status_code=403, detail="Call control ID mismatch")
+
+    if event_type == "call.answered" and is_warm_context(transfer_context):
+        whisper = (
+            transfer_context.whisper_message
+            if transfer_context
+            else "Incoming transfer. Press 1 to accept the call, or press 2 to decline."
+        )
+        if transfer_context and call_control_id:
+            if (
+                transfer_context.call_sid
+                and transfer_context.confirmation_status
+                and not destination_leg_matches(transfer_context, call_control_id)
+            ):
+                raise HTTPException(status_code=403, detail="Call control ID mismatch")
+            transfer_context.call_sid = call_control_id
+            await call_transfer_manager.store_transfer_context(transfer_context)
+        if not await call_transfer_manager.claim_transfer_step(
+            transfer_id, "warm_gather_started"
+        ):
+            return {"status": "pending"}
+        gathered = False
+        if provider and transfer_context:
+            gathered = await provider.gather_using_speak(
+                call_control_id,
+                whisper_message=whisper
+                or "Incoming transfer. Press 1 to accept the call, or press 2 to decline.",
+                confirmation_timeout=transfer_context.confirmation_timeout,
+                accept_digit=transfer_context.accept_digit,
+                decline_digit=transfer_context.decline_digit,
+            )
+        if not gathered:
+            await publish_warm_failure(
+                call_transfer_manager,
+                transfer_context,
+                transfer_id=transfer_id,
+                call_sid=call_control_id,
+                reason="failed",
+            )
+            if provider:
+                await provider.hangup_transfer_destination(call_control_id)
+        return {"status": "pending"}
+
+    if event_type in ("call.gather.ended", "call.dtmf.received") and is_warm_context(
+        transfer_context
+    ):
+        digits = payload.get("digits") or payload.get("digit") or ""
+        if event_type == "call.dtmf.received" and not payload.get("digits"):
+            # Wait for gather.ended so a single DTMF event does not race timeout.
+            return {"status": "pending"}
+        if call_control_id and not destination_leg_matches(
+            transfer_context, call_control_id
+        ):
+            raise HTTPException(status_code=403, detail="Call control ID mismatch")
+        outcome = classify_confirmation_digit(
+            digits,
+            accept_digit=transfer_context.accept_digit,
+            decline_digit=transfer_context.decline_digit,
+        )
+        if outcome == "invalid" and await call_transfer_manager.claim_transfer_step(
+            transfer_id, "warm_invalid_retry"
+        ):
+            if provider:
+                await provider.gather_using_speak(
+                    call_control_id or transfer_context.call_sid or "",
+                    whisper_message=transfer_context.whisper_message
+                    or "Incoming transfer. Press 1 to accept the call, or press 2 to decline.",
+                    confirmation_timeout=transfer_context.confirmation_timeout,
+                    accept_digit=transfer_context.accept_digit,
+                    decline_digit=transfer_context.decline_digit,
+                )
+            return {"status": "pending"}
+        if outcome == "accepted":
+            conference_id = transfer_context.conference_id
+            if not conference_id:
+                conference_id = await _seed_destination_conference(
+                    transfer_context=transfer_context,
+                    destination_call_control_id=call_control_id
+                    or transfer_context.call_sid,
+                )
+                if conference_id:
+                    transfer_context.conference_id = conference_id
+                    await call_transfer_manager.store_transfer_context(transfer_context)
+            if conference_id:
+                await publish_warm_accept(
+                    call_transfer_manager,
+                    transfer_context,
+                    call_control_id or transfer_context.call_sid or "",
+                )
+            else:
+                await publish_warm_failure(
+                    call_transfer_manager,
+                    transfer_context,
+                    transfer_id=transfer_id,
+                    call_sid=call_control_id,
+                    reason="failed",
+                )
+            return {"status": "success"}
+
+        reason = (
+            "declined"
+            if outcome == "declined"
+            else "unconfirmed_timeout"
+        )
+        await publish_warm_failure(
+            call_transfer_manager,
+            transfer_context,
+            transfer_id=transfer_id,
+            call_sid=call_control_id,
+            reason=reason,
+        )
+        provider = await _resolve_telnyx_provider(transfer_context)
+        if provider:
+            await provider.hangup_transfer_destination(
+                call_control_id or transfer_context.call_sid or ""
+            )
+        return {"status": "success"}
 
     if event_type == "call.answered":
         # Seed the conference now with the destination's live call_control_id
@@ -228,6 +375,20 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         # auto-teardown on exit. Hang up the caller explicitly so they
         # aren't left in an empty conference. No event to publish — the
         # pipeline already tore down on DESTINATION_ANSWERED.
+        if (
+            is_warm_context(transfer_context)
+            and transfer_context.confirmation_status != "accepted"
+        ):
+            await publish_warm_failure(
+                call_transfer_manager,
+                transfer_context,
+                transfer_id=transfer_id,
+                call_sid=call_control_id,
+                reason="declined",
+                message="The transfer destination hung up before accepting.",
+            )
+            return {"status": "success"}
+
         if transfer_context and transfer_context.conference_id:
             logger.info(
                 f"Destination left conference {transfer_context.conference_id} "

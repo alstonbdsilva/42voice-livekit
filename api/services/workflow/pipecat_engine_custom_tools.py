@@ -25,6 +25,16 @@ from api.services.telephony.call_transfer_manager import get_call_transfer_manag
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.transfer_event_protocol import TransferContext
+from api.services.telephony.warm_transfer import (
+    DEFAULT_WHISPER_MESSAGE,
+    clamp_confirmation_timeout,
+    failure_message,
+    is_warm_transfer_mode,
+    normalize_digit,
+    render_whisper_message,
+    strip_warm_resolver_arguments,
+    warm_wait_timeout_seconds,
+)
 from api.services.workflow.tools.calculator import get_calculator_tools, safe_calculator
 from api.services.workflow.tools.custom_tool import (
     execute_http_tool,
@@ -331,6 +341,13 @@ class CustomToolManager:
         except (TypeError, ValueError):
             transfer_timeout = 30
         transfer_timeout = min(max(transfer_timeout, 5), 120)
+        if is_warm_transfer_mode(config.get("transfer_mode")):
+            transfer_timeout = int(
+                warm_wait_timeout_seconds(
+                    transfer_timeout,
+                    clamp_confirmation_timeout(config.get("confirmation_timeout", 15)),
+                )
+            )
 
         resolver_timeout = 0.0
         resolver = config.get("resolver")
@@ -718,7 +735,9 @@ class CustomToolManager:
                     resolved_transfer = await resolve_transfer_config(
                         tool=tool,
                         config=config,
-                        arguments=function_call_params.arguments or {},
+                        arguments=strip_warm_resolver_arguments(
+                            function_call_params.arguments or {}
+                        ),
                         call_context_vars=self._engine._call_context_vars,
                         gathered_context_vars=self._engine._gathered_context,
                         organization_id=organization_id,
@@ -851,6 +870,47 @@ class CustomToolManager:
                 # Compute conference name from original call SID
                 conference_name = f"transfer-{original_call_sid}"
 
+                arguments = function_call_params.arguments or {}
+                requested_warm = is_warm_transfer_mode(config.get("transfer_mode"))
+                supports_warm = bool(
+                    getattr(provider, "supports_warm_transfer", lambda: False)()
+                )
+                warm_transfer = requested_warm and supports_warm
+                if requested_warm and not supports_warm:
+                    logger.warning(
+                        "Warm transfer requested but provider does not support "
+                        f"whisper/gather; falling back to cold transfer "
+                        f"provider={getattr(provider, 'PROVIDER_NAME', 'unknown')}"
+                    )
+
+                accept_digit = normalize_digit(config.get("accept_digit"), "1")
+                decline_digit = normalize_digit(config.get("decline_digit"), "2")
+                confirmation_timeout = clamp_confirmation_timeout(
+                    config.get("confirmation_timeout", 15)
+                )
+                caller_summary = (
+                    arguments.get("caller_summary")
+                    or arguments.get("reason")
+                    or ""
+                )
+                whisper_message = None
+                if warm_transfer:
+                    whisper_message = render_whisper_message(
+                        template=config.get("whisper_message")
+                        or DEFAULT_WHISPER_MESSAGE,
+                        caller_summary=str(caller_summary) if caller_summary else None,
+                        accept_digit=accept_digit,
+                        decline_digit=decline_digit,
+                        call_context_vars=self._engine._call_context_vars,
+                        gathered_context_vars=self._engine._gathered_context,
+                    )
+
+                wait_timeout_seconds = (
+                    warm_wait_timeout_seconds(timeout_seconds, confirmation_timeout)
+                    if warm_transfer
+                    else timeout_seconds
+                )
+
                 # Store initial transfer context in Redis before provider call to avoid race condition
                 call_transfer_manager = await get_call_transfer_manager()
                 transfer_context = TransferContext(
@@ -862,6 +922,11 @@ class CustomToolManager:
                     conference_name=conference_name,
                     initiated_at=time.time(),
                     workflow_run_id=self._engine._workflow_run_id,
+                    transfer_mode="warm" if warm_transfer else "cold",
+                    whisper_message=whisper_message,
+                    accept_digit=accept_digit,
+                    decline_digit=decline_digit,
+                    confirmation_timeout=confirmation_timeout,
                 )
                 await call_transfer_manager.store_transfer_context(transfer_context)
 
@@ -877,13 +942,24 @@ class CustomToolManager:
                         "Transfer provider call starting "
                         f"source={resolved_transfer.source} "
                         f"resolution_id={resolved_transfer.resolution_id or ''} "
-                        f"destination={masked_destination} timeout={timeout_seconds}"
+                        f"destination={masked_destination} timeout={timeout_seconds} "
+                        f"mode={'warm' if warm_transfer else 'cold'}"
                     )
+                    transfer_kwargs = {}
+                    if warm_transfer:
+                        transfer_kwargs = {
+                            "transfer_mode": "warm",
+                            "whisper_message": whisper_message,
+                            "accept_digit": accept_digit,
+                            "decline_digit": decline_digit,
+                            "confirmation_timeout": confirmation_timeout,
+                        }
                     transfer_result = await provider.transfer_call(
                         destination=destination,
                         transfer_id=transfer_id,
                         conference_name=conference_name,
                         timeout=timeout_seconds,
+                        **transfer_kwargs,
                     )
                 except Exception as e:
                     logger.error(f"Transfer provider failed: {e}")
@@ -943,7 +1019,7 @@ class CustomToolManager:
                     logger.info("Waiting for transfer completion via Redis pub/sub...")
                     transfer_event = (
                         await call_transfer_manager.wait_for_transfer_completion(
-                            transfer_id, timeout_seconds
+                            transfer_id, wait_timeout_seconds
                         )
                     )
 
@@ -973,13 +1049,32 @@ class CustomToolManager:
                     )
                 else:
                     logger.error(
-                        f"Transfer call timed out or failed after {timeout_seconds} seconds"
+                        f"Transfer call timed out or failed after {wait_timeout_seconds} seconds"
+                    )
+                    if warm_transfer and call_sid:
+                        hangup = getattr(
+                            provider, "hangup_transfer_destination", None
+                        )
+                        if callable(hangup):
+                            try:
+                                await hangup(call_sid)
+                            except Exception as hangup_error:
+                                logger.warning(
+                                    "Failed to hang up warm-transfer destination "
+                                    f"after timeout: {hangup_error}"
+                                )
+                    timeout_reason = (
+                        "unconfirmed_timeout" if warm_transfer else "timeout"
                     )
                     timeout_result = {
                         "status": "failed",
-                        "message": "I'm sorry, but the call is taking longer than expected to connect. The person might not be available right now. Please try calling back later.",
+                        "message": (
+                            failure_message(timeout_reason)
+                            if warm_transfer
+                            else "I'm sorry, but the call is taking longer than expected to connect. The person might not be available right now. Please try calling back later."
+                        ),
                         "action": "transfer_failed",
-                        "reason": "timeout",
+                        "reason": timeout_reason,
                     }
                     await self._handle_transfer_result(
                         timeout_result, function_call_params, properties
@@ -1069,7 +1164,9 @@ class CustomToolManager:
                 {
                     "status": "transfer_failed",
                     "reason": reason,
-                    "message": result.get("message") or "Transfer failed",
+                    "message": result.get("message")
+                    or failure_message(reason)
+                    or "Transfer failed",
                 }
             )
         else:

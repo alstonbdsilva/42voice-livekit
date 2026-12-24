@@ -12,6 +12,7 @@ from api.logging_config import setup_logging
 
 setup_logging()
 import asyncio
+import base64
 import json
 import signal
 import time
@@ -49,6 +50,17 @@ from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
+)
+from api.services.telephony.warm_transfer import (
+    WHISPER_AUDIO_TTL_SECONDS,
+    append_transfer_token,
+    classify_confirmation_digit,
+    delete_whisper_audio,
+    is_warm_context,
+    mask_digit,
+    publish_warm_accept,
+    publish_warm_failure,
+    synthesize_whisper_wav,
 )
 from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
@@ -150,6 +162,8 @@ class ARIConnection:
 
         # StasisStart can precede the task that persists external-media state.
         self._stasis_channels: set[str] = set()
+        # Destination channel -> warm-transfer confirmation state.
+        self._warm_confirmations: Dict[str, Dict[str, object]] = {}
         # Duplicate destruction events must finish terminal processing serially.
         # Weak references retire locks once no handler is using or awaiting them.
         self._destroyed_channel_locks: WeakValueDictionary[str, asyncio.Lock] = (
@@ -602,6 +616,22 @@ class ARIConnection:
             # Check if this is a transfer destination that failed
             transfer_id = await self._get_transfer_id_for_channel(channel_id)
             if transfer_id:
+                pending = getattr(self, "_warm_confirmations", {}).pop(
+                    channel_id, None
+                )
+                if pending:
+                    timeout_task = pending.get("timeout_task")
+                    if isinstance(timeout_task, asyncio.Task):
+                        timeout_task.cancel()
+                    asyncio.create_task(
+                        self._fail_warm_transfer(
+                            transfer_id,
+                            channel_id,
+                            "unconfirmed_timeout",
+                            hangup_destination=False,
+                        )
+                    )
+                    return
                 failure_message = self._map_hangup_cause_to_message(
                     cause, tech_cause, cause_txt
                 )
@@ -619,12 +649,25 @@ class ARIConnection:
                     )
                 )
 
+        elif event_type == "PlaybackFinished":
+            playback = event.get("playback") or {}
+            target_uri = str(playback.get("target_uri") or "")
+            playback_channel = target_uri.split(":", 1)[-1] if target_uri else channel_id
+            if playback_channel in getattr(self, "_warm_confirmations", {}):
+                asyncio.create_task(
+                    self._start_warm_confirmation_timer(playback_channel)
+                )
+
         elif event_type == "ChannelDtmfReceived":
             digit = event.get("digit", "")
             logger.debug(
                 f"[ARI org={self.organization_id}] DTMF: "
-                f"channel={channel_id}, digit={digit}"
+                f"channel={channel_id}, digit={mask_digit(digit)}"
             )
+            if channel_id in getattr(self, "_warm_confirmations", {}):
+                asyncio.create_task(
+                    self._handle_warm_transfer_digit(channel_id, digit)
+                )
 
         else:
             logger.trace(
@@ -1431,6 +1474,12 @@ class ARIConnection:
                 )
                 return
 
+            if is_warm_context(context):
+                await self._start_warm_confirmation(
+                    transfer_id, destination_channel_id, context
+                )
+                return
+
             logger.info(
                 f"[ARI Transfer org={self.organization_id}] Transfer {transfer_id} success: "
                 f"caller={context.original_call_sid} -> destination={destination_channel_id}"
@@ -1457,6 +1506,165 @@ class ARIConnection:
             await self._handle_transfer_failed(
                 transfer_id, destination_channel_id, f"Transfer processing error: {e}"
             )
+
+    async def _play_channel_media(self, channel_id: str, media: str) -> bool:
+        url = f"{self.ari_endpoint}/ari/channels/{channel_id}/play"
+        auth = aiohttp.BasicAuth(self.app_name, self.app_password)
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    url, params={"media": media}, auth=auth
+                ) as response:
+                    if response.status in (200, 201):
+                        return True
+                    error = await response.text()
+                    logger.warning(
+                        f"[ARI Warm Transfer] Failed to play media on {channel_id}: "
+                        f"{response.status} {error}"
+                    )
+                    return False
+        except Exception as exc:
+            logger.error(
+                f"[ARI Warm Transfer] Exception playing media on {channel_id}: {exc}"
+            )
+            return False
+
+    async def _start_warm_confirmation(self, transfer_id: str, channel_id: str, context):
+        """Play the whisper to the destination and wait for DTMF confirmation."""
+        logger.info(
+            f"[ARI Warm Transfer org={self.organization_id}] Destination {channel_id} "
+            f"answered transfer {transfer_id}; playing whisper and waiting for DTMF"
+        )
+        whisper = context.whisper_message or (
+            "Incoming transfer. Press 1 to accept the call, or press 2 to decline."
+        )
+        audio = await synthesize_whisper_wav(whisper)
+        redis = await self._get_redis()
+        from api.services.telephony.transfer_event_protocol import TransferRedisChannels
+
+        await redis.setex(
+            TransferRedisChannels.warm_whisper_audio_key(transfer_id),
+            WHISPER_AUDIO_TTL_SECONDS,
+            base64.b64encode(audio).decode("ascii"),
+        )
+
+        from api.utils.common import get_backend_endpoints
+
+        backend_endpoint, _ = await get_backend_endpoints()
+        media_url = append_transfer_token(
+            f"{backend_endpoint}/api/v1/telephony/ari/warm-whisper/{transfer_id}.wav",
+            transfer_id,
+            "whisper",
+        )
+        played = await self._play_channel_media(channel_id, f"sound:{media_url}")
+        if not played:
+            # Fall back to a built-in prompt so the destination still hears
+            # something before the confirmation window starts.
+            await self._play_channel_media(channel_id, "sound:beep")
+
+        # Safety timer covers whisper playback. The confirmation window itself
+        # starts when PlaybackFinished arrives.
+        timeout_seconds = int(context.confirmation_timeout or 15) + 20
+        timeout_task = asyncio.create_task(
+            self._warm_confirmation_timeout(transfer_id, channel_id, timeout_seconds)
+        )
+        self._warm_confirmations[channel_id] = {
+            "transfer_id": transfer_id,
+            "timeout_task": timeout_task,
+            "confirmation_timeout": int(context.confirmation_timeout or 15),
+            "timer_started": False,
+        }
+
+    async def _start_warm_confirmation_timer(self, channel_id: str):
+        pending = self._warm_confirmations.get(channel_id)
+        if not pending or pending.get("timer_started"):
+            return
+        pending["timer_started"] = True
+        timeout_task = pending.get("timeout_task")
+        if isinstance(timeout_task, asyncio.Task):
+            timeout_task.cancel()
+        transfer_id = str(pending["transfer_id"])
+        timeout_seconds = int(pending.get("confirmation_timeout") or 15)
+        pending["timeout_task"] = asyncio.create_task(
+            self._warm_confirmation_timeout(transfer_id, channel_id, timeout_seconds)
+        )
+        manager = await self._get_transfer_manager()
+        await delete_whisper_audio(manager, transfer_id)
+
+    async def _warm_confirmation_timeout(
+        self, transfer_id: str, channel_id: str, timeout_seconds: int
+    ):
+        try:
+            await asyncio.sleep(timeout_seconds)
+        except asyncio.CancelledError:
+            return
+        if channel_id not in self._warm_confirmations:
+            return
+        await self._fail_warm_transfer(
+            transfer_id,
+            channel_id,
+            "unconfirmed_timeout",
+            hangup_destination=True,
+        )
+
+    async def _handle_warm_transfer_digit(self, channel_id: str, digit: str):
+        pending = self._warm_confirmations.get(channel_id)
+        if not pending:
+            return
+        transfer_id = str(pending["transfer_id"])
+        manager = await self._get_transfer_manager()
+        context = await manager.get_transfer_context(transfer_id)
+        if not context:
+            return
+        outcome = classify_confirmation_digit(
+            digit,
+            accept_digit=context.accept_digit,
+            decline_digit=context.decline_digit,
+        )
+        if outcome == "invalid":
+            return
+        timeout_task = pending.get("timeout_task")
+        if isinstance(timeout_task, asyncio.Task):
+            timeout_task.cancel()
+        self._warm_confirmations.pop(channel_id, None)
+        if outcome == "accepted":
+            context.call_sid = channel_id
+            await manager.store_transfer_context(context)
+            await publish_warm_accept(manager, context, channel_id)
+            return
+        await self._fail_warm_transfer(
+            transfer_id,
+            channel_id,
+            "declined" if outcome == "declined" else "unconfirmed_timeout",
+            hangup_destination=True,
+        )
+
+    async def _fail_warm_transfer(
+        self,
+        transfer_id: str,
+        channel_id: str,
+        reason: str,
+        *,
+        hangup_destination: bool,
+    ):
+        pending = self._warm_confirmations.pop(channel_id, None)
+        if pending:
+            timeout_task = pending.get("timeout_task")
+            if isinstance(timeout_task, asyncio.Task):
+                timeout_task.cancel()
+        manager = await self._get_transfer_manager()
+        context = await manager.get_transfer_context(transfer_id)
+        await publish_warm_failure(
+            manager,
+            context,
+            transfer_id=transfer_id,
+            call_sid=channel_id,
+            reason=reason,
+        )
+        if hangup_destination:
+            await self._delete_channel(channel_id)
+        await self._delete_transfer_channel_mapping(channel_id)
+        await delete_whisper_audio(manager, transfer_id)
 
     async def _handle_transfer_failed(
         self, transfer_id: str, channel_id: str, reason: str

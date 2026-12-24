@@ -98,13 +98,14 @@ class CallTransferManager:
             redis = await self._get_redis()
             context = await self.get_transfer_context(transfer_id)
             key = TransferRedisChannels.transfer_context_key(transfer_id)
+            audio_key = TransferRedisChannels.warm_whisper_audio_key(transfer_id)
             if context and context.original_call_sid:
                 index_key = TransferRedisChannels.transfer_context_by_call_sid_key(
                     context.original_call_sid
                 )
-                await redis.delete(key, index_key)
+                await redis.delete(key, index_key, audio_key)
             else:
-                await redis.delete(key)
+                await redis.delete(key, audio_key)
             logger.debug(f"Removed transfer context for {transfer_id}")
         except Exception as e:
             logger.error(f"Failed to remove transfer context: {e}")
