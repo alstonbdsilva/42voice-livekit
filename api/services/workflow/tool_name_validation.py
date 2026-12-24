@@ -11,6 +11,7 @@ from api.services.workflow.workflow_graph import transition_tool_name
 
 _DYNAMIC_SCHEMA_CATEGORIES = {
     ToolCategory.CALCULATOR.value,
+    ToolCategory.DTMF.value,
     ToolCategory.MCP.value,
 }
 

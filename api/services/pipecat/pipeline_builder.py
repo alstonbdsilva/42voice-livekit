@@ -41,6 +41,7 @@ def build_pipeline(
     pipeline_metrics_aggregator,
     termination_funnel,
     answer_supervisor=None,
+    dtmf_aggregator=None,
 ):
     """Build the call pipeline: everything that lives for the whole call.
 
@@ -68,6 +69,7 @@ def build_pipeline(
     processors = [
         transport.input(),  # Transport user input
         termination_funnel,
+        dtmf_aggregator,
         stt,
     ]
 
@@ -204,6 +206,7 @@ def build_realtime_pipeline(
     agent_generation_processor,
     pipeline_metrics_aggregator,
     termination_funnel,
+    dtmf_aggregator=None,
 ):
     """Build a pipeline for realtime (speech-to-speech) LLM services.
 
@@ -216,6 +219,7 @@ def build_realtime_pipeline(
     processors = [
         transport.input(),
         termination_funnel,
+        dtmf_aggregator,
         user_context_aggregator,
         realtime_llm,
     ]
@@ -231,7 +235,7 @@ def build_realtime_pipeline(
         ]
     )
 
-    return Pipeline(processors)
+    return Pipeline([p for p in processors if p is not None])
 
 
 def create_pipeline_task(

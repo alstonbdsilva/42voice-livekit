@@ -51,9 +51,11 @@ import {
     contextMappingToRuleRows,
     createCalendarDefinition,
     createContextDestinationRuleRow,
+    createDtmfDefinition,
     createMcpDefinition,
     createTransferAgentDefinition,
     DEFAULT_CALENDAR_CONFIG,
+    DEFAULT_DTMF_CONFIG,
     DEFAULT_END_CALL_REASON_DESCRIPTION,
     DEFAULT_TRANSFER_AGENT_MESSAGE,
     type EndCallMessageType,
@@ -69,6 +71,8 @@ import {
     buildHttpToolTestSnapshot,
     BuiltinToolConfig,
     CalendarToolConfig,
+    DtmfToolConfig,
+    type DtmfToolConfigValues,
     EndCallToolConfig,
     HttpApiToolConfig,
     HttpToolTestDialog,
@@ -182,6 +186,7 @@ export default function ToolDetailPage() {
 
     // Calendar form state
     const [calendarConfig, setCalendarConfig] = useState<CalendarConfig>(DEFAULT_CALENDAR_CONFIG);
+    const [dtmfConfig, setDtmfConfig] = useState<DtmfToolConfigValues>(DEFAULT_DTMF_CONFIG);
 
     // MCP form state
     const [mcpUrl, setMcpUrl] = useState("");
@@ -324,6 +329,21 @@ export default function ToolDetailPage() {
                 config?.workflow_id ? String(config.workflow_id) : "",
             );
             setTransferAgentMessage(config?.message ?? DEFAULT_TRANSFER_AGENT_MESSAGE);
+        } else if (tool.category === "dtmf") {
+            const config = tool.definition?.config as Partial<DtmfToolConfigValues> | undefined;
+            setDtmfConfig({
+                enable_send: config?.enable_send ?? DEFAULT_DTMF_CONFIG.enable_send,
+                enable_receive: config?.enable_receive ?? DEFAULT_DTMF_CONFIG.enable_receive,
+                inter_digit_timeout_secs:
+                    config?.inter_digit_timeout_secs ?? DEFAULT_DTMF_CONFIG.inter_digit_timeout_secs,
+                termination_digit:
+                    config?.termination_digit ?? DEFAULT_DTMF_CONFIG.termination_digit,
+                prefix: config?.prefix ?? DEFAULT_DTMF_CONFIG.prefix,
+                digit_duration_ms:
+                    config?.digit_duration_ms ?? DEFAULT_DTMF_CONFIG.digit_duration_ms,
+                inter_digit_gap_ms:
+                    config?.inter_digit_gap_ms ?? DEFAULT_DTMF_CONFIG.inter_digit_gap_ms,
+            });
         } else if (tool.category === "mcp") {
             // Populate MCP specific fields
             const config = tool.definition?.config as
@@ -642,6 +662,12 @@ export default function ToolDetailPage() {
                         type: "calculator",
                     },
                 };
+            } else if (tool.category === "dtmf") {
+                requestBody = {
+                    name,
+                    description: description || undefined,
+                    definition: createDtmfDefinition(dtmfConfig) as unknown as UpdateToolRequest["definition"],
+                };
             } else if (tool.category === "end_call") {
                 // Build end call request body
                 requestBody = {
@@ -932,6 +958,7 @@ const data = await response.json();`;
     const isTransferCallTool = tool.category === "transfer_call";
     const isTransferAgentTool = tool.category === "transfer_agent";
     const isBuiltinTool = tool.category === "calculator";
+    const isDtmfTool = tool.category === "dtmf";
     const isMcpTool = tool.category === "mcp";
     const isHttpApiTool = tool.category === "http_api" && !isCalendarTool;
     const hasUnsavedHttpChanges =
@@ -1017,6 +1044,15 @@ const data = await response.json();`;
                             onDescriptionChange={setDescription}
                             title="Calculator Configuration"
                             subtitle="Built-in calculator for arithmetic operations. No additional configuration needed."
+                        />
+                    ) : isDtmfTool ? (
+                        <DtmfToolConfig
+                            name={name}
+                            onNameChange={setName}
+                            description={description}
+                            onDescriptionChange={setDescription}
+                            config={dtmfConfig}
+                            onConfigChange={setDtmfConfig}
                         />
                     ) : isEndCallTool ? (
                         <EndCallToolConfig

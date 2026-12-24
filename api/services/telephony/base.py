@@ -147,6 +147,23 @@ class TelephonyProvider(ABC):
 
         return enabled[0] if len(enabled) == 1 else None
 
+    async def send_dtmf(
+        self,
+        call_id: str,
+        tokens: list,
+        *,
+        digit_duration_ms: int = 250,
+        inter_digit_gap_ms: int = 100,
+    ) -> bool | str:
+        """Send DTMF on a live call using a provider-native path.
+
+        Return True or ``"sent"`` when the digits were accepted by the carrier
+        or PBX. Return ``"partial"`` when some digits were already sent and the
+        rest failed, so the pipeline does not replay the whole sequence.
+        The default is False so the pipeline can fall back to in-band tones.
+        """
+        return False
+
     def select_from_number(self, from_number: Optional[str] = None) -> Optional[str]:
         """Resolve the caller ID for a one-off outbound call.
 

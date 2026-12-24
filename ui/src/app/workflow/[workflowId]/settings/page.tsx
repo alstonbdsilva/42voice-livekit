@@ -70,6 +70,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
+import { DtmfSection } from "./components/DtmfSection";
 import { EmailReportsSection } from "./components/EmailReportsSection";
 import { LanguageSection } from "./components/LanguageSection";
 import { VoiceConfigurationSection } from "./components/VoiceConfigurationSection";
@@ -1847,6 +1848,12 @@ function WorkflowSettingsInner({
                                 publishReminder={PUBLISH_WORKFLOW_REMINDER}
                             />
                             <VoiceConfigurationSection
+                                workflowConfigurations={resolvedWorkflowConfigurationsForRender}
+                                workflowName={workflowName || workflow.name}
+                                onSave={saveWorkflowConfigurations}
+                                publishReminder={PUBLISH_WORKFLOW_REMINDER}
+                            />
+                            <DtmfSection
                                 workflowConfigurations={resolvedWorkflowConfigurationsForRender}
                                 workflowName={workflowName || workflow.name}
                                 onSave={saveWorkflowConfigurations}

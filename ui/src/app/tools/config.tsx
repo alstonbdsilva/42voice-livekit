@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeftRight, Calculator, Calendar, Cog, Globe, type LucideIcon, PhoneForwarded, PhoneOff, Puzzle } from "lucide-react";
+import { ArrowLeftRight, Calculator, Calendar, Cog, Globe, Hash, type LucideIcon, PhoneForwarded, PhoneOff, Puzzle } from "lucide-react";
 import { type ReactNode } from "react";
 
 import type {
@@ -8,6 +8,7 @@ import type {
     ContextDestinationMappingConfig,
     ContextDestinationRoute,
     ContextDestinationRule,
+    DtmfToolDefinition,
     EndCallConfig,
     EndCallToolDefinition,
     HttpApiToolDefinition,
@@ -19,7 +20,7 @@ import type {
 } from "@/client/types.gen";
 import { createUuid } from "@/lib/uuid";
 
-export type ToolCategory = "http_api" | "end_call" | "transfer_call" | "transfer_agent" | "calculator" | "calendar" | "native" | "integration" | "mcp";
+export type ToolCategory = "http_api" | "end_call" | "transfer_call" | "transfer_agent" | "calculator" | "dtmf" | "calendar" | "native" | "integration" | "mcp";
 
 export type EndCallMessageType = "none" | "custom" | "audio";
 export type TransferDestinationSource = "static" | "dynamic" | "context_mapping";
@@ -163,6 +164,18 @@ export const TOOL_CATEGORIES: ToolCategoryConfig[] = [
         },
     },
     {
+        value: "dtmf",
+        label: "DTMF / Keypad",
+        description: "Send keypad tones for IVR navigation and capture caller digit input",
+        icon: Hash,
+        iconName: "hash",
+        iconColor: "#0F766E",
+        autoFill: {
+            name: "Send DTMF",
+            description: "Send DTMF keypad tones to navigate an IVR, dial an extension, or press a menu option. Stay silent until the tones finish.",
+        },
+    },
+    {
         value: "mcp",
         label: "MCP Server",
         description: "Connect a customer MCP server; its tools become available to the agent",
@@ -227,6 +240,8 @@ export function getToolTypeLabel(category: string, iconName?: string | null): st
             return "HTTP API Tool";
         case "calculator":
             return "Calculator Tool";
+        case "dtmf":
+            return "DTMF Tool";
         case "native":
             return "Native Tool";
         case "integration":
@@ -288,6 +303,7 @@ export type ToolDefinition =
     | TransferCallToolDefinition
     | TransferAgentToolDefinition
     | CalculatorToolDefinition
+    | DtmfToolDefinition
     | CalendarToolDefinition
     | McpToolDefinition;
 
@@ -337,6 +353,26 @@ export function createCalculatorDefinition(): CalculatorToolDefinition {
     return {
         schema_version: 1,
         type: "calculator",
+    };
+}
+
+export const DEFAULT_DTMF_CONFIG = {
+    enable_send: true,
+    enable_receive: true,
+    inter_digit_timeout_secs: 2,
+    termination_digit: "#",
+    prefix: "DTMF: ",
+    digit_duration_ms: 250,
+    inter_digit_gap_ms: 100,
+};
+
+export function createDtmfDefinition(
+    config: NonNullable<DtmfToolDefinition["config"]> = DEFAULT_DTMF_CONFIG,
+): DtmfToolDefinition {
+    return {
+        schema_version: 1,
+        type: "dtmf",
+        config,
     };
 }
 
@@ -427,6 +463,8 @@ export function createToolDefinition(category: ToolCategory): ToolDefinition {
             return createTransferCallDefinition(DEFAULT_TRANSFER_CALL_CONFIG);
         case "calculator":
             return createCalculatorDefinition();
+        case "dtmf":
+            return createDtmfDefinition();
         case "http_api":
         default:
             return createHttpApiDefinition();

@@ -25,10 +25,16 @@ from api.services.telephony.call_transfer_manager import get_call_transfer_manag
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.transfer_event_protocol import TransferContext
+from api.services.telephony.dtmf import send_dtmf_for_engine
 from api.services.workflow.tools.calculator import get_calculator_tools, safe_calculator
 from api.services.workflow.tools.custom_tool import (
     execute_http_tool,
     tool_to_function_schema,
+)
+from api.services.workflow.tools.dtmf import (
+    DTMF_SEND_TOOL_TIMEOUT_SECS,
+    get_send_dtmf_tool_schema,
+    resolve_dtmf_runtime_config,
 )
 from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
@@ -149,6 +155,10 @@ class CustomToolManager:
 
             schemas: list[FunctionSchema] = []
             for tool in tools:
+                if tool.category == ToolCategory.DTMF.value:
+                    schemas.extend(self._dtmf_schemas_for_tool(tool))
+                    continue
+
                 if tool.category == ToolCategory.CALCULATOR.value:
                     # Built-in calculator: return pre-defined schemas
                     for tool_def in get_calculator_tools():
@@ -227,6 +237,14 @@ class CustomToolManager:
             tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
 
             for tool in tools:
+                if tool.category == ToolCategory.DTMF.value:
+                    self._register_dtmf_handler(tool)
+                    logger.debug(
+                        f"Registered DTMF tool handler "
+                        f"(tool_uuid: {tool.tool_uuid})"
+                    )
+                    continue
+
                 if tool.category == ToolCategory.CALCULATOR.value:
                     self._register_calculator_handler()
                     logger.debug(
@@ -354,6 +372,71 @@ class CustomToolManager:
             + _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS
             + _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS
             + _TRANSFER_POST_HANDOFF_DELAY_SECS
+        )
+
+    def _dtmf_config_for_tool(self, tool: Any | None = None):
+        tool_config = None
+        if tool is not None:
+            tool_config = ((tool.definition or {}).get("config") or {})
+        return resolve_dtmf_runtime_config(
+            getattr(self._engine, "_dtmf_workflow_configurations", None),
+            [tool_config] if tool_config is not None else None,
+        )
+
+    def _dtmf_schemas_for_tool(self, tool: Any) -> list[FunctionSchema]:
+        config = self._dtmf_config_for_tool(tool)
+        if not config.send_enabled:
+            return []
+        schema = get_send_dtmf_tool_schema(
+            description=tool.description or None,
+        )
+        return [
+            get_function_schema(
+                schema["name"],
+                schema["description"],
+                properties=schema["properties"],
+                required=schema["required"],
+            )
+        ]
+
+    def _register_dtmf_handler(self, tool: Any | None = None) -> None:
+        """Register the built-in send_dtmf function with the LLM."""
+        config = self._dtmf_config_for_tool(tool)
+        if not config.send_enabled:
+            return
+
+        async def send_dtmf_func(function_call_params: FunctionCallParams) -> None:
+            logger.info("LLM Function Call EXECUTED: send_dtmf")
+            digits = function_call_params.arguments.get("digits", "")
+            result = await send_dtmf_for_engine(self._engine, digits, config)
+            await function_call_params.result_callback(result)
+
+        self._agent.llm.register_function(
+            "send_dtmf",
+            self._agent.bind_tool(self._engine, send_dtmf_func),
+            timeout_secs=DTMF_SEND_TOOL_TIMEOUT_SECS,
+        )
+
+    def register_builtin_send_dtmf(self) -> None:
+        """Register send_dtmf from agent settings when no DTMF tool is attached."""
+        config = resolve_dtmf_runtime_config(
+            getattr(self._engine, "_dtmf_workflow_configurations", None)
+        )
+        if config.send_enabled:
+            self._register_dtmf_handler()
+
+    def builtin_send_dtmf_schema(self) -> FunctionSchema | None:
+        config = resolve_dtmf_runtime_config(
+            getattr(self._engine, "_dtmf_workflow_configurations", None)
+        )
+        if not config.send_enabled:
+            return None
+        schema = get_send_dtmf_tool_schema()
+        return get_function_schema(
+            schema["name"],
+            schema["description"],
+            properties=schema["properties"],
+            required=schema["required"],
         )
 
     def _register_calculator_handler(self) -> None:

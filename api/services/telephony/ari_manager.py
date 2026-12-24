@@ -150,6 +150,7 @@ class ARIConnection:
 
         # StasisStart can precede the task that persists external-media state.
         self._stasis_channels: set[str] = set()
+        self._dtmf_publish_tasks: set[asyncio.Task] = set()
         # Duplicate destruction events must finish terminal processing serially.
         # Weak references retire locks once no handler is using or awaiting them.
         self._destroyed_channel_locks: WeakValueDictionary[str, asyncio.Lock] = (
@@ -622,9 +623,18 @@ class ARIConnection:
         elif event_type == "ChannelDtmfReceived":
             digit = event.get("digit", "")
             logger.debug(
-                f"[ARI org={self.organization_id}] DTMF: "
-                f"channel={channel_id}, digit={digit}"
+                f"[ARI org={self.organization_id}] DTMF digit received "
+                f"on channel={channel_id}"
             )
+            workflow_run_id = await self._get_channel_run(channel_id)
+            if workflow_run_id and digit:
+                from api.services.telephony.dtmf import publish_dtmf_digit
+
+                task = asyncio.create_task(
+                    publish_dtmf_digit(workflow_run_id, digit)
+                )
+                self._dtmf_publish_tasks.add(task)
+                task.add_done_callback(self._dtmf_publish_tasks.discard)
 
         else:
             logger.trace(

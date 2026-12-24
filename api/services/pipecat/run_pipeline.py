@@ -38,6 +38,7 @@ from api.services.pipecat.agent_runtime_factory import (
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.call_duration_processor import CallDurationProcessor
+from api.services.pipecat.dtmf_aggregator import Voice42DTMFAggregator
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -355,6 +356,28 @@ async def run_pipeline_telephony(
             await call_concurrency.unregister_active_call(workflow_run_id)
         finally:
             unregister_worker_active_call(workflow_run_id)
+
+
+async def _load_dtmf_tool_configs(workflow_graph, organization_id: int) -> list[dict]:
+    """Collect DTMF tool configs attached anywhere in the workflow graph."""
+    from api.enums import ToolCategory
+
+    tool_uuids: set[str] = set()
+    for node in workflow_graph.nodes.values():
+        for tool_uuid in getattr(node, "tool_uuids", None) or []:
+            if isinstance(tool_uuid, str):
+                tool_uuids.add(tool_uuid)
+    if not tool_uuids:
+        return []
+    tools = await db_client.get_tools_by_uuids(sorted(tool_uuids), organization_id)
+    configs: list[dict] = []
+    for tool in tools:
+        if tool.category != ToolCategory.DTMF.value:
+            continue
+        config = ((tool.definition or {}).get("config") or {})
+        if isinstance(config, dict):
+            configs.append(config)
+    return configs
 
 
 async def _run_pipeline_telephony_impl(
@@ -932,6 +955,22 @@ async def _run_pipeline_impl(
         logger.info("Disabling context_compaction_enabled for realtime workflow run")
         context_compaction_enabled = False
 
+    dtmf_tool_configs = await _load_dtmf_tool_configs(
+        workflow_graph, workflow.organization_id
+    )
+    from api.services.workflow.tools.dtmf import resolve_dtmf_runtime_config
+
+    dtmf_runtime_config = resolve_dtmf_runtime_config(
+        run_configs, dtmf_tool_configs
+    )
+    dtmf_aggregator = None
+    if dtmf_runtime_config.receive_enabled:
+        dtmf_aggregator = Voice42DTMFAggregator(
+            timeout=dtmf_runtime_config.inter_digit_timeout_secs,
+            termination_digit=dtmf_runtime_config.termination_entry,
+            prefix=dtmf_runtime_config.prefix,
+        )
+
     engine = PipecatEngine(
         llm=llm,
         inference_llm=inference_llm,
@@ -950,6 +989,8 @@ async def _run_pipeline_impl(
         is_realtime=is_realtime,
         context_compaction_enabled=context_compaction_enabled,
         call_dispositions=call_dispositions,
+        dtmf_workflow_configurations=run_configs,
+        dtmf_runtime_config=dtmf_runtime_config,
     )
 
     # Create pipeline components
@@ -1144,6 +1185,7 @@ async def _run_pipeline_impl(
             ),
             pipeline_metrics_aggregator,
             termination_funnel,
+            dtmf_aggregator=dtmf_aggregator,
         )
     else:
         pipeline = build_pipeline(
@@ -1165,6 +1207,7 @@ async def _run_pipeline_impl(
             pipeline_metrics_aggregator,
             termination_funnel,
             answer_supervisor=answer_supervisor,
+            dtmf_aggregator=dtmf_aggregator,
         )
 
     # Create pipeline task with audio configuration
@@ -1192,6 +1235,19 @@ async def _run_pipeline_impl(
     # Now set the task and transport output on the engine
     engine.call_worker = task
     engine.set_transport_output(transport.output())
+
+    if dtmf_runtime_config.receive_enabled:
+        from api.services.telephony.dtmf import (
+            ensure_dtmf_listener,
+            inject_input_digit,
+            register_dtmf_handler,
+        )
+
+        async def _on_ari_digit(digit: str) -> None:
+            await inject_input_digit(task, digit)
+
+        register_dtmf_handler(workflow_run_id, _on_ari_digit)
+        await ensure_dtmf_listener()
 
     if not is_realtime:
 
@@ -1324,4 +1380,7 @@ async def _run_pipeline_impl(
         # whereas engine.cleanup() runs in a pipecat event-handler task.
         await engine.close_mcp_sessions()
         await feedback_observer.cleanup()
+        from api.services.telephony.dtmf import unregister_dtmf_handler
+
+        unregister_dtmf_handler(workflow_run_id)
         logger.debug(f"Cleaned up context providers for workflow run {workflow_run_id}")
