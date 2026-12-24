@@ -244,15 +244,15 @@ class WorkflowConfigurationDefaults(BaseModel):
     dtmf_send_enabled: bool = Field(
         default=False,
         description=(
-            "Expose the built-in send_dtmf tool so this agent can press keypad "
-            "digits during a telephony call."
+            "Master switch for outbound DTMF. When off, an attached DTMF tool "
+            "cannot re-enable send_dtmf."
         ),
     )
     dtmf_receive_enabled: bool = Field(
         default=False,
         description=(
-            "Capture caller keypad digits and deliver them to the agent as "
-            "prefixed text such as 'DTMF: 1234#'."
+            "Master switch for inbound DTMF. When off, an attached DTMF tool "
+            "cannot re-enable keypad capture."
         ),
     )
     dtmf_inter_digit_timeout_secs: float = Field(

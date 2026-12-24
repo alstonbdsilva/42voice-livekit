@@ -38,6 +38,7 @@ from api.services.pipecat.agent_runtime_factory import (
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.call_duration_processor import CallDurationProcessor
+from api.services.pipecat.dtmf_aggregator import Voice42DTMFAggregator
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -95,12 +96,10 @@ from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.agent_language import resolve_agent_language
 from api.services.workflow.workflow_graph import WorkflowGraph
-from pipecat.audio.dtmf.types import KeypadEntry
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.processors.aggregators.dtmf_aggregator import DTMFAggregator
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMAssistantAggregatorParams,
     LLMContextAggregatorPair,
@@ -966,15 +965,11 @@ async def _run_pipeline_impl(
     )
     dtmf_aggregator = None
     if dtmf_runtime_config.receive_enabled:
-        dtmf_aggregator = DTMFAggregator(
+        dtmf_aggregator = Voice42DTMFAggregator(
             timeout=dtmf_runtime_config.inter_digit_timeout_secs,
-            termination_digit=dtmf_runtime_config.termination_entry
-            or KeypadEntry.POUND,
+            termination_digit=dtmf_runtime_config.termination_entry,
             prefix=dtmf_runtime_config.prefix,
         )
-        if not dtmf_runtime_config.termination_digit:
-            # Empty terminator: never match a key so only the idle timeout flushes.
-            dtmf_aggregator._termination_digit = None
 
     engine = PipecatEngine(
         llm=llm,

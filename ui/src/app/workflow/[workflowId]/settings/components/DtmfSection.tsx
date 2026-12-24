@@ -76,8 +76,8 @@ export function DtmfSection({
                     DTMF / Keypad
                 </CardTitle>
                 <CardDescription>
-                    Let this agent press keys on outbound IVR menus and capture digits the caller enters.
-                    Attach a DTMF tool to a node for custom send_dtmf wording, or enable the switches here.
+                    These switches are the master DTMF controls for this agent. An attached DTMF tool can
+                    narrow send or receive, but it cannot turn a switch back on after you disable it.
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -85,7 +85,7 @@ export function DtmfSection({
                     <div>
                         <Label htmlFor="agent-dtmf-send">Send DTMF</Label>
                         <p className="text-xs text-muted-foreground">
-                            Registers send_dtmf so the agent can navigate IVRs and dial extensions.
+                            Master switch. When off, send_dtmf stays unavailable even if a DTMF tool is attached.
                         </p>
                     </div>
                     <Switch
@@ -98,7 +98,7 @@ export function DtmfSection({
                     <div>
                         <Label htmlFor="agent-dtmf-receive">Receive DTMF</Label>
                         <p className="text-xs text-muted-foreground">
-                            Caller keypad input arrives as {prefix || "DTMF: "}1234 so the agent can verify codes.
+                            Master switch. When off, caller keypad input is ignored even if a DTMF tool is attached.
                         </p>
                     </div>
                     <Switch

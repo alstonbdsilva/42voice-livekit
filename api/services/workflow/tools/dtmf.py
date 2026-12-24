@@ -7,8 +7,8 @@ Sending accepts keypad digits ``0-9``, ``*``, ``#``, plus pause characters
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pipecat.audio.dtmf.types import KeypadEntry
@@ -24,6 +24,9 @@ DEFAULT_DTMF_TERMINATION_DIGIT = "#"
 DEFAULT_DTMF_PREFIX = "DTMF: "
 DEFAULT_DTMF_DIGIT_DURATION_MS = 250
 DEFAULT_DTMF_INTER_DIGIT_GAP_MS = 100
+MAX_DTMF_PREFIX_LENGTH = 32
+MAX_DTMF_SEND_SECS = 45.0
+DTMF_SEND_TOOL_TIMEOUT_SECS = 60.0
 
 PAUSE_SECONDS = {
     "w": 0.5,
@@ -158,6 +161,22 @@ def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
     return min(max(parsed, minimum), maximum)
 
 
+def sanitize_dtmf_prefix(value: Any, default: str = DEFAULT_DTMF_PREFIX) -> str:
+    """Keep a short, single-line prefix safe to insert into the system prompt."""
+    if not isinstance(value, str):
+        return default
+    cleaned = "".join(ch for ch in value if ch.isprintable() and ch not in "\r\n\t")
+    cleaned = cleaned[:MAX_DTMF_PREFIX_LENGTH]
+    return cleaned or default
+
+
+def mask_dtmf_digits(value: str | None) -> str:
+    """Return a log-safe placeholder that does not reveal keypad digits."""
+    if not value:
+        return "<empty>"
+    return f"<{len(value)} digits>"
+
+
 def _as_termination_digit(value: Any, default: str) -> str:
     if value is None:
         return default
@@ -177,9 +196,10 @@ def resolve_dtmf_runtime_config(
 ) -> DtmfRuntimeConfig:
     """Merge agent settings with any attached DTMF tool configs.
 
-    Agent settings are the baseline. An attached DTMF tool can enable send
-    or receive even when the agent-level switch is off, and its timeout /
-    terminator / prefix override the agent defaults when present.
+    Agent-level send and receive switches are the master toggles. An attached
+    DTMF tool can narrow those switches, but it cannot turn a disabled
+    direction back on. Tool timeout, terminator, and prefix override the
+    agent defaults when present.
     """
     configs = workflow_configurations or {}
     send_enabled = _as_bool(
@@ -197,9 +217,7 @@ def resolve_dtmf_runtime_config(
     termination = _as_termination_digit(
         configs.get("dtmf_termination_digit"), DEFAULT_DTMF_TERMINATION_DIGIT
     )
-    prefix = configs.get("dtmf_prefix")
-    if not isinstance(prefix, str) or not prefix:
-        prefix = DEFAULT_DTMF_PREFIX
+    prefix = sanitize_dtmf_prefix(configs.get("dtmf_prefix"))
     digit_duration_ms = _as_int(
         configs.get("dtmf_digit_duration_ms"),
         DEFAULT_DTMF_DIGIT_DURATION_MS,
@@ -213,13 +231,20 @@ def resolve_dtmf_runtime_config(
         maximum=2000,
     )
 
-    for tool_config in tool_configs or ():
-        if not isinstance(tool_config, dict):
-            continue
-        if _as_bool(tool_config.get("enable_send"), True):
-            send_enabled = True
-        if _as_bool(tool_config.get("enable_receive"), True):
-            receive_enabled = True
+    tool_list = [cfg for cfg in (tool_configs or ()) if isinstance(cfg, dict)]
+    if tool_list:
+        # Tools may disable a direction the agent enabled, but they cannot
+        # re-enable a direction the agent turned off.
+        if send_enabled and not any(
+            _as_bool(cfg.get("enable_send"), True) for cfg in tool_list
+        ):
+            send_enabled = False
+        if receive_enabled and not any(
+            _as_bool(cfg.get("enable_receive"), True) for cfg in tool_list
+        ):
+            receive_enabled = False
+
+    for tool_config in tool_list:
         if "inter_digit_timeout_secs" in tool_config:
             timeout = _as_float(
                 tool_config.get("inter_digit_timeout_secs"),
@@ -231,9 +256,8 @@ def resolve_dtmf_runtime_config(
             termination = _as_termination_digit(
                 tool_config.get("termination_digit"), termination
             )
-        tool_prefix = tool_config.get("prefix")
-        if isinstance(tool_prefix, str) and tool_prefix:
-            prefix = tool_prefix
+        if "prefix" in tool_config:
+            prefix = sanitize_dtmf_prefix(tool_config.get("prefix"), prefix)
         if "digit_duration_ms" in tool_config:
             digit_duration_ms = _as_int(
                 tool_config.get("digit_duration_ms"),

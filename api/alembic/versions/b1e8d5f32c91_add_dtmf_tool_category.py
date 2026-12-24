@@ -1,14 +1,14 @@
 """Add DTMF tool category.
 
 Revision ID: b1e8d5f32c91
-Revises: a9d7c4e21b80
+Revises: v42_023
 """
 
 from alembic import op
 from alembic_postgresql_enum import TableReference
 
 revision = "b1e8d5f32c91"
-down_revision = "a9d7c4e21b80"
+down_revision = "v42_023"
 branch_labels = None
 depends_on = None
 

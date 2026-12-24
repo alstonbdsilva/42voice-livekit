@@ -586,11 +586,17 @@ class DtmfToolConfig(BaseModel):
 
     enable_send: bool = Field(
         default=True,
-        description="Allow the agent to send DTMF digits with send_dtmf.",
+        description=(
+            "Allow send_dtmf when the agent's Send DTMF master switch is on. "
+            "This cannot re-enable sending if the agent switch is off."
+        ),
     )
     enable_receive: bool = Field(
         default=True,
-        description="Capture caller keypad digits and deliver them to the agent.",
+        description=(
+            "Capture caller keypad digits when the agent's Receive DTMF master "
+            "switch is on. This cannot re-enable capture if the agent switch is off."
+        ),
     )
     inter_digit_timeout_secs: float = Field(
         default=2.0,

@@ -82,7 +82,7 @@ export function DtmfToolConfig({
                     <div>
                         <Label htmlFor="dtmf-enable-send">Send keypad digits</Label>
                         <p className="text-xs text-muted-foreground">
-                            Registers send_dtmf so the agent can press 0-9, *, and #.
+                            Allows send_dtmf only when the agent Send DTMF switch is also on.
                         </p>
                     </div>
                     <Switch
@@ -96,7 +96,7 @@ export function DtmfToolConfig({
                     <div>
                         <Label htmlFor="dtmf-enable-receive">Receive caller keypad input</Label>
                         <p className="text-xs text-muted-foreground">
-                            Aggregates digits and delivers them as {config.prefix || "DTMF: "}1234.
+                            Captures keypad input only when the agent Receive DTMF switch is also on.
                         </p>
                     </div>
                     <Switch

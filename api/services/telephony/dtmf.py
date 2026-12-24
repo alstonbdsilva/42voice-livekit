@@ -23,19 +23,26 @@ from api.constants import REDIS_URL
 from api.db import db_client
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.workflow.tools.dtmf import (
+    MAX_DTMF_SEND_SECS,
     DtmfRuntimeConfig,
     DtmfValidationError,
     estimate_send_duration_secs,
+    mask_dtmf_digits,
     parse_dtmf_sequence,
 )
 
 DTMF_REDIS_CHANNEL_PREFIX = "dtmf:run:"
+NATIVE_SENT = "sent"
+NATIVE_UNSUPPORTED = "unsupported"
+NATIVE_FAILED = "failed"
+NATIVE_PARTIAL = "partial"
 
 DigitHandler = Callable[[str], Awaitable[None]]
 
 _run_handlers: dict[int, DigitHandler] = {}
 _listener_task: asyncio.Task | None = None
 _listener_lock = asyncio.Lock()
+_handler_tasks: set[asyncio.Task] = set()
 _redis_client: aioredis.Redis | None = None
 
 
@@ -57,7 +64,7 @@ async def publish_dtmf_digit(workflow_run_id: int | str, digit: str) -> None:
     try:
         run_id = int(workflow_run_id)
     except (TypeError, ValueError):
-        logger.warning(f"Ignoring DTMF publish for invalid run id {workflow_run_id!r}")
+        logger.warning("Ignoring DTMF publish for an invalid run id")
         return
     redis = await _get_redis()
     await redis.publish(
@@ -74,6 +81,11 @@ def unregister_dtmf_handler(workflow_run_id: int) -> None:
     _run_handlers.pop(workflow_run_id, None)
 
 
+def _track_handler_task(task: asyncio.Task) -> None:
+    _handler_tasks.add(task)
+    task.add_done_callback(_handler_tasks.discard)
+
+
 async def ensure_dtmf_listener() -> None:
     """Start the process-wide Redis subscriber if it is not already running."""
     global _listener_task
@@ -84,7 +96,17 @@ async def ensure_dtmf_listener() -> None:
             )
 
 
-async def _listen_for_dtmf() -> None:
+async def _dispatch_digit(run_id: int, digit: str) -> None:
+    handler = _run_handlers.get(run_id)
+    if handler is None:
+        return
+    try:
+        await handler(digit)
+    except Exception as exc:
+        logger.error(f"DTMF handler failed for run {run_id}: {exc}")
+
+
+async def _listen_once() -> None:
     redis = await _get_redis()
     pubsub = redis.pubsub()
     await pubsub.psubscribe(f"{DTMF_REDIS_CHANNEL_PREFIX}*")
@@ -104,17 +126,10 @@ async def _listen_for_dtmf() -> None:
             digit = data.get("digit")
             if not isinstance(run_id, int) or not isinstance(digit, str):
                 continue
-            handler = _run_handlers.get(run_id)
-            if handler is None:
-                continue
-            try:
-                await handler(digit)
-            except Exception as exc:
-                logger.error(f"DTMF handler failed for run {run_id}: {exc}")
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.error(f"DTMF Redis listener stopped: {exc}")
+            task = asyncio.create_task(
+                _dispatch_digit(run_id, digit), name=f"dtmf-digit-{run_id}"
+            )
+            _track_handler_task(task)
     finally:
         try:
             await pubsub.punsubscribe(f"{DTMF_REDIS_CHANNEL_PREFIX}*")
@@ -123,14 +138,38 @@ async def _listen_for_dtmf() -> None:
             logger.debug(f"DTMF Redis listener cleanup failed: {exc}")
 
 
+async def _listen_for_dtmf() -> None:
+    backoff = 1.0
+    while True:
+        try:
+            await _listen_once()
+            backoff = 1.0
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(f"DTMF Redis listener stopped: {exc}")
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, 30.0)
+
+
 async def inject_input_digit(task: Any, digit: str) -> None:
     """Queue an ``InputDTMFFrame`` onto a live pipeline worker."""
     try:
         button = KeypadEntry(digit)
     except ValueError:
-        logger.warning(f"Ignoring unsupported inbound DTMF digit {digit!r}")
+        logger.warning("Ignoring unsupported inbound DTMF digit")
         return
     await task.queue_frame(InputDTMFFrame(button=button))
+
+
+def _normalize_native_result(result: Any) -> str:
+    if result is True or result == NATIVE_SENT:
+        return NATIVE_SENT
+    if result == NATIVE_PARTIAL:
+        return NATIVE_PARTIAL
+    if result == NATIVE_FAILED:
+        return NATIVE_FAILED
+    return NATIVE_UNSUPPORTED
 
 
 async def send_dtmf_for_engine(
@@ -144,20 +183,49 @@ async def send_dtmf_for_engine(
     except DtmfValidationError as exc:
         return {"status": "error", "error": str(exc)}
 
+    duration = estimate_send_duration_secs(
+        tokens,
+        digit_duration_ms=config.digit_duration_ms,
+        inter_digit_gap_ms=config.inter_digit_gap_ms,
+    )
+    if duration > MAX_DTMF_SEND_SECS:
+        return {
+            "status": "error",
+            "error": (
+                f"DTMF sequence would take {duration:.1f}s, which exceeds the "
+                f"{MAX_DTMF_SEND_SECS:.0f}s send limit. Send a shorter sequence."
+            ),
+        }
+
     workflow_run_id = getattr(engine, "_workflow_run_id", None)
     organization_id = None
     if hasattr(engine, "_get_organization_id"):
         organization_id = await engine._get_organization_id()
 
-    native_sent = False
+    native_status = NATIVE_UNSUPPORTED
     if workflow_run_id and organization_id:
-        native_sent = await _try_native_send(
+        native_status = await _try_native_send(
             workflow_run_id=workflow_run_id,
             organization_id=organization_id,
             tokens=tokens,
             config=config,
         )
 
+    if native_status == NATIVE_PARTIAL:
+        return {
+            "status": "error",
+            "error": "DTMF sending stopped after some digits were already sent.",
+            "native": True,
+            "partial": True,
+        }
+    if native_status == NATIVE_FAILED:
+        return {
+            "status": "error",
+            "error": "The telephony provider failed to send DTMF digits.",
+            "native": True,
+        }
+
+    native_sent = native_status == NATIVE_SENT
     if not native_sent:
         queued = await _queue_pipeline_dtmf(engine, tokens, config)
         if not queued:
@@ -166,14 +234,14 @@ async def send_dtmf_for_engine(
                 "error": "DTMF sending is only available on a live telephony call.",
             }
 
-    duration = estimate_send_duration_secs(
-        tokens,
-        digit_duration_ms=config.digit_duration_ms,
-        inter_digit_gap_ms=config.inter_digit_gap_ms,
-    )
     # Give the transport a brief cushion so the tool result returns after
     # the tones have been handed off, keeping the agent quiet meanwhile.
-    await asyncio.sleep(min(duration + 0.15, 30.0))
+    await asyncio.sleep(min(duration + 0.15, MAX_DTMF_SEND_SECS))
+    logger.info(
+        "DTMF send completed native={} length={}",
+        native_sent,
+        mask_dtmf_digits(digits),
+    )
     sent_digits = "".join(token.value for token in tokens if token.kind == "digit")
     return {
         "status": "success",
@@ -189,21 +257,21 @@ async def _try_native_send(
     organization_id: int,
     tokens: list,
     config: DtmfRuntimeConfig,
-) -> bool:
+) -> str:
     try:
         run = await db_client.get_workflow_run(
             workflow_run_id, organization_id=organization_id
         )
         if not run:
-            return False
+            return NATIVE_UNSUPPORTED
         provider = await get_telephony_provider_for_run(run, organization_id)
         send_native = getattr(provider, "send_dtmf", None)
         if send_native is None:
-            return False
+            return NATIVE_UNSUPPORTED
         call_id = (run.gathered_context or {}).get("call_id") or ""
         if not call_id:
-            return False
-        return bool(
+            return NATIVE_UNSUPPORTED
+        return _normalize_native_result(
             await send_native(
                 call_id,
                 tokens,
@@ -213,7 +281,7 @@ async def _try_native_send(
         )
     except Exception as exc:
         logger.warning(f"Native DTMF send unavailable: {exc}")
-        return False
+        return NATIVE_UNSUPPORTED
 
 
 async def _queue_pipeline_dtmf(engine: Any, tokens: list, config: DtmfRuntimeConfig) -> bool:

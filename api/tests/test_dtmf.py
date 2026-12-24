@@ -65,13 +65,30 @@ def test_resolve_runtime_config_from_agent_settings():
     assert config.prefix == "KEYPAD: "
 
 
-def test_attached_dtmf_tool_enables_send_and_receive():
+def test_attached_dtmf_tool_cannot_reenable_agent_off_switches():
     config = resolve_dtmf_runtime_config(
-        {},
+        {"dtmf_send_enabled": False, "dtmf_receive_enabled": False},
         [{"enable_send": True, "enable_receive": True, "prefix": "DTMF: "}],
     )
-    assert config.send_enabled is True
+    assert config.send_enabled is False
+    assert config.receive_enabled is False
+
+
+def test_attached_dtmf_tool_can_narrow_agent_on_switches():
+    config = resolve_dtmf_runtime_config(
+        {"dtmf_send_enabled": True, "dtmf_receive_enabled": True},
+        [{"enable_send": False, "enable_receive": True}],
+    )
+    assert config.send_enabled is False
     assert config.receive_enabled is True
+
+
+def test_runtime_prefix_is_sanitized_and_length_limited():
+    config = resolve_dtmf_runtime_config(
+        {"dtmf_prefix": "DTMF:\n" + ("x" * 40)},
+    )
+    assert "\n" not in config.prefix
+    assert len(config.prefix) <= 32
 
 
 def test_prompt_guidance_mentions_prefix_and_send_tool():
@@ -121,14 +138,11 @@ def test_dtmf_category_exists():
 
 
 def test_dtmf_migration_present_and_chained(monkeypatch):
-    merge = importlib.import_module(
-        "api.alembic.versions.a9d7c4e21b80_merge_heads_for_dtmf"
-    )
     dtmf = importlib.import_module(
         "api.alembic.versions.b1e8d5f32c91_add_dtmf_tool_category"
     )
-    assert merge.revision == "a9d7c4e21b80"
-    assert dtmf.down_revision == "a9d7c4e21b80"
+    assert dtmf.revision == "b1e8d5f32c91"
+    assert dtmf.down_revision == "v42_023"
 
     calls = []
 
@@ -143,3 +157,21 @@ def test_dtmf_migration_present_and_chained(monkeypatch):
     )
     assert "dtmf" in calls[0]["new_values"]
     assert "dtmf" not in calls[1]["new_values"]
+
+
+def test_alembic_graph_has_single_dtmf_head():
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    script = ScriptDirectory.from_config(Config(str(ini)))
+    heads = script.get_heads()
+    assert heads == ["b1e8d5f32c91"]
+    revision = script.get_revision("b1e8d5f32c91")
+    assert revision.down_revision == "v42_023"
+    from alembic.util.exc import CommandError
+
+    with pytest.raises(CommandError):
+        script.get_revision("a9d7c4e21b80")

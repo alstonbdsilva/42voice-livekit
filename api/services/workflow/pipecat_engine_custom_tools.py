@@ -32,6 +32,7 @@ from api.services.workflow.tools.custom_tool import (
     tool_to_function_schema,
 )
 from api.services.workflow.tools.dtmf import (
+    DTMF_SEND_TOOL_TIMEOUT_SECS,
     get_send_dtmf_tool_schema,
     resolve_dtmf_runtime_config,
 )
@@ -413,7 +414,7 @@ class CustomToolManager:
         self._agent.llm.register_function(
             "send_dtmf",
             self._agent.bind_tool(self._engine, send_dtmf_func),
-            timeout_secs=60.0,
+            timeout_secs=DTMF_SEND_TOOL_TIMEOUT_SECS,
         )
 
     def register_builtin_send_dtmf(self) -> None:

@@ -154,10 +154,12 @@ class TelephonyProvider(ABC):
         *,
         digit_duration_ms: int = 250,
         inter_digit_gap_ms: int = 100,
-    ) -> bool:
+    ) -> bool | str:
         """Send DTMF on a live call using a provider-native path.
 
-        Return True when the digits were accepted by the carrier or PBX.
+        Return True or ``"sent"`` when the digits were accepted by the carrier
+        or PBX. Return ``"partial"`` when some digits were already sent and the
+        rest failed, so the pipeline does not replay the whole sequence.
         The default is False so the pipeline can fall back to in-band tones.
         """
         return False
